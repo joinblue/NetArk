@@ -242,7 +242,7 @@ def load_agy_state(state_file: Path) -> Dict[str, Any]:
         "order": [k for k in dict.fromkeys(raw["order"]) if isinstance(k, str)],
         "hashes": {k: v for k, v in raw["hashes"].items() if isinstance(k, str) and isinstance(v, str)},
         "snapshots": {k: v for k, v in (raw_snaps or {}).items() if isinstance(k, str) and is_valid_snapshot(v)},
-        "inv_nums": {k: v for k, v in (raw_invs or {}).items() if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)},
+        "inv_nums": {k: v for k, v in (raw_invs or {}).items() if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0},
     }
 
 

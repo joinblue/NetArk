@@ -122,7 +122,10 @@ def _agy_session_keys(root: Path, payload: Optional[Dict[str, Any]]) -> Tuple[st
         if raw_inv is None or raw_inv == "" or isinstance(raw_inv, bool) or not isinstance(raw_inv, (int, str)):
             continue
         try:
-            inv_num = int(raw_inv)
+            parsed = int(raw_inv)
+            if parsed < 0:
+                continue
+            inv_num = parsed
             break
         except (TypeError, ValueError):
             inv_num = None
@@ -164,9 +167,10 @@ def _eval_agy_pre_invocation(
         write_agy_state(state_file, state, skey, cur_hash, curr_snap, inv_num, AGY_SESSION_LRU_CAP)
     except Exception:
         return True, True, None
-    if prev_hash is None or (not conv_id and inv_num == 1) or is_compacted_payload(payload):
+    tier2_new = (not conv_id) and (inv_num == 0 or (inv_num == 1 and prev_inv != 0))
+    if prev_hash is None or tier2_new or is_compacted_payload(payload):
         return True, True, None
-    if inv_num is not None and prev_inv is not None and inv_num < prev_inv:
+    if inv_num is not None and inv_num > 0 and prev_inv is not None and inv_num < prev_inv:
         return True, False, None
     if prev_hash == cur_hash:
         return False, False, None
