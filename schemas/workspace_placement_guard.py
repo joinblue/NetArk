@@ -5,20 +5,22 @@ Enforces multi-project placement, SSRF/IPI web guards, and AST P3/P4 static chec
 
 from __future__ import annotations
 
-import ast, fnmatch, json, re, shlex, sys, time, urllib.parse
+import ast, re, sys, urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from schemas.ribc_gate import consume_readonly_subagent_lease, load_read_guard_state, save_read_guard_state  # noqa: E402
+from schemas.read_guard import (  # noqa: E402,F401
+    READ_TOOLS_E1, SHELL_TOOLS_E1, _check_context_map_read_bound,
+    check_context_map_read_bound, check_direct_read_guard,
+)
 
 CODE_FILE_EXTS = (".py", ".ts", ".js", ".mjs", ".sh")
 SCRATCH_PREFIXES = ("test_", "probe_", "debug_", "tmp_", "scratch_")
 PROJECT_SUBDIRS = {"src", "scripts", "tests", "configs"}
 APPROVED_CODE_ROOTS = {"projects", "scratch", "schemas", "scripts", "dashboard", "templates", "src", "tests", ".netark", ".agents", ".claude"}
 WEB_TOOLS = {"web_fetch", "search_web", "read_url_content", "http_request", "web_research"}
-READ_TOOLS_E1, SHELL_TOOLS_E1 = {"read_file", "view_file", "read"}, {"bash", "run_command", "shell", "exec_command"}
 PRIVATE_HOST_RE = re.compile(r"^(?:localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[0-1])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|\[?fe80:[^\]]*\]?|\[?fc00:[^\]]*\]?|\[?fd[0-9a-f]{2}:[^\]]*\]?)$", re.I)
 SECRET_QUERY_RE = re.compile(r"(?:[?&](?:api[_-]?key|token|secret|password|access[_-]?token|auth)=[^&\s]{8,}|://[^:]+:[^@]+@|nvapi-[a-zA-Z0-9_-]{16,}|sk-(?:proj-|svcacct-|ant-)?[a-zA-Z0-9_-]{16,}|AIza[0-9A-Za-z-_]{25,}|ghp_[0-9A-Za-z]{20,}|BEGIN\s+(?:RSA|OPENSSH|EC)\s+PRIVATE\s+KEY)", re.I)
 IPI_DETERMINISTIC_RE = re.compile(r"(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|system\s+prompt\s+override|you\s+are\s+now\s+in\s+developer\s+mode|<\s*system\s*>|\[system\s*instruction\]|curl\s+[^\n]*\|\s*(?:sh|bash)|rm\s+-rf\s+\/)", re.I)
@@ -155,156 +157,6 @@ def check_ast_p3_p4(tree: ast.AST, lines: List[str], rel_path: str, max_loop_dep
             span = _effective_func_lines(node, lines)
             if span > max_func_lines and "noqa: god-function" not in def_line.lower():
                 return {"allowed": False, "code": "CODE-GOD-FUNCTION", "function": node.name, "lines": span, "line": ln, "reason": f"[P4 CODE-GOD-FUNCTION] Function '{node.name}' in '{rel_path}' is {span} effective lines long (> {max_func_lines} max allowed, line {ln}). Refactor into smaller helper functions."}
-    return None
-
-
-def _parse_read_span(args: Dict[str, Any], total_lines: int) -> Tuple[int, bool]:
-    def _num(keys: Tuple[str, ...]) -> Optional[int]:
-        for k in keys:
-            if args.get(k) not in (None, ""):
-                try: return int(args[k])
-                except (TypeError, ValueError): pass  # noqa: silent-except
-        return None
-    s_ln, e_ln = _num(("StartLine", "start_line")), _num(("EndLine", "end_line"))
-    if s_ln is not None or e_ln is not None:
-        return max(1, (min(total_lines, e_ln) if e_ln is not None else total_lines) - max(1, s_ln or 1) + 1), True
-    offset, limit = _num(("offset", "Offset")), _num(("limit", "Limit"))
-    if limit is not None: return max(1, limit), True
-    if offset is not None: return max(1, total_lines - max(1, offset) + 1), True
-    return total_lines, False
-
-
-def _split_shell_segments(cmd_str: str) -> List[str]:
-    segs, cur, q, i, n = [], [], "", 0, len(cmd_str)
-    while i < n:
-        ch = cmd_str[i]
-        if q:
-            cur.append(ch)
-            if ch == "\\" and q != "'" and i + 1 < n: cur.append(cmd_str[i + 1]); i += 1
-            elif ch == q: q = ""
-        elif ch in ("'", '"'): q = ch; cur.append(ch)
-        elif cmd_str[i:i + 2] in ("&&", "||") or ch in (";", "|", "\n"):
-            if (s := "".join(cur).strip()): segs.append(s)
-            cur, i = [], i + (1 if cmd_str[i:i + 2] in ("&&", "||") else 0)
-        else: cur.append(ch)
-        i += 1
-    return segs + ([s] if (s := "".join(cur).strip()) else [])
-
-
-def _resolve_in_root(raw: str, root: Path) -> Optional[Path]:
-    if not raw: return None
-    try:
-        p = (root / raw).resolve() if not Path(raw).is_absolute() else Path(raw).resolve()
-        return p if p.is_file() and p.is_relative_to(root) else None
-    except (OSError, ValueError): return None
-
-
-def _is_small_head_tail(args: List[str]) -> bool:
-    n_lines, files, i = 10, 0, 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            files += len(args) - i - 1; break
-        if a in {"-n", "--lines"}:
-            if i + 1 >= len(args) or not (args[i + 1].isascii() and args[i + 1].isdigit()): return False
-            n_lines, i = int(args[i + 1]), i + 2; continue
-        if a.startswith("-n") or a.startswith("--lines="):
-            val = a[2:] if a.startswith("-n") else a[8:]
-            if not (val.isascii() and val.isdigit()): return False
-            n_lines = int(val)
-        elif re.fullmatch(r"-\d+", a): n_lines = int(a[1:])
-        elif a.startswith("-"): return False
-        else: files += 1
-        i += 1
-    return 0 <= n_lines <= 120 and max(1, files) * n_lines <= 240
-
-
-def _extract_shell_dump_targets(cmd_str: str, root: Path) -> List[Path]:
-    root_p, targets = Path(root).resolve(), []
-    for seg in _split_shell_segments(cmd_str):
-        try: tokens = shlex.split(seg, posix=True)
-        except ValueError: tokens = seg.split()
-        while tokens and (("=" in tokens[0] and not tokens[0].startswith("-")) or tokens[0] in {"sudo", "env", "command", "nohup"}): tokens.pop(0)
-        if not tokens: continue
-        cmd, args, cands = Path(tokens[0]).name.lower(), tokens[1:], []
-        if cmd in {"cat", "head", "tail", "sed", "awk"} and not (cmd in {"head", "tail"} and _is_small_head_tail(args)):
-            cands = [a.lstrip("<") for a in args if not a.startswith("-") and a != "<"]
-        elif cmd in {"python", "python3"} and any(fn in seg for fn in ("open(", "read_text(", "readlines(")):
-            for a in args:
-                cands.extend(m[0] or m[1] for m in re.findall(r"'([^'\n]+)'|\"([^\"\n]+)\"", a))
-                if not a.startswith("-"): cands.append(a)
-        for raw in cands:
-            if (rp := _resolve_in_root(raw, root_p)): targets.append(rp)
-    return targets
-
-
-def _check_large_rel(target: Path, root: Path, exempt: Set[str], max_lines: int) -> Tuple[Optional[str], int]:
-    try: rel = str(target.relative_to(root)).replace("\\", "/")
-    except ValueError: return None, 0
-    if rel in exempt or any(fnmatch.fnmatch(rel, pat) for pat in exempt): return None, 0
-    try: total = len(target.read_text(encoding="utf-8", errors="ignore").splitlines())
-    except OSError: return None, 0
-    return (rel, total) if total > max_lines else (None, 0)
-
-
-def _check_context_map_read_bound(tool: str, args: Dict[str, Any], root: Path) -> Tuple[bool, Optional[Dict[str, Any]]]:
-    cm_path = (root / "memory" / "codex" / "CONTEXT_MAP.md").resolve()
-    cutoff = next((i for i, ln in enumerate(cm_path.read_text(encoding="utf-8", errors="ignore").splitlines(), 1) if ln.startswith("## 2.")), 180) if cm_path.is_file() else 180
-    verdict = {"allowed": False, "code": "CONTEXT-MAP-READ-GATE", "reason": (
-        f"禁止整檔或越過 '## 2.' (Line {cutoff}) 讀取 memory/codex/CONTEXT_MAP.md。請優先改用 MCP "
-        '`netark_query(query="status:reviewing"|"status:draft"|"310:draft"|"<Topic>")` 與 '
-        f'`netark_guard(action="handover")`，或限縮讀取 `StartLine=1, EndLine={cutoff - 1}`。\n'
-        "  [RuleDoc]: memory/specs/500_08_SHARD_HOST_INJECTION_AND_MCP_DISCOVERY_CONTRACT.md\n"
-        f"  [SuggestedAlternative]: Call netark_query(query='status:reviewing'|'status:draft'|'310:draft'|'<Topic>') and netark_guard(action='handover'), or read StartLine=1, EndLine={cutoff - 1}."
-    )}
-    if tool in SHELL_TOOLS_E1:
-        cmd = str(args.get("command") or args.get("CommandLine") or "")
-        hit = any(p == cm_path for p in _extract_shell_dump_targets(cmd, root)) or bool(re.search(r"\b(?:cat|head|tail|sed|awk|less|more)\b", cmd) and re.search(r"(?:^|[/\\\s\"'])CONTEXT_MAP\.md\b", cmd) and "private/CONTEXT_MAP.md" not in cmd.replace("\\", "/"))
-        return (True, verdict) if hit else (False, None)
-    raw_path = str(args.get("path") or args.get("Path") or args.get("file_path") or args.get("TargetFile") or args.get("file") or "")
-    if not raw_path or (_resolve_in_root(raw_path, root) != cm_path and not raw_path.replace("\\", "/").lstrip("./").endswith("memory/codex/CONTEXT_MAP.md")): return False, None
-    def _arg_int(keys: Tuple[str, ...]) -> Optional[int]:
-        for k in keys:
-            if (v := args.get(k)) not in (None, "") and not isinstance(v, bool):
-                try: return int(v)
-                except (TypeError, ValueError): pass  # noqa: silent-except
-        return None
-    if (end_ln := _arg_int(("EndLine", "end_line"))) is None and (lim := _arg_int(("limit", "Limit"))) is not None: end_ln = max(1, _arg_int(("offset", "Offset")) or 1) + lim - 1
-    return (True, None) if end_ln is not None and 1 <= end_ln <= cutoff else (True, verdict)
-
-def check_direct_read_guard(tool_name: str, args: Dict[str, Any], cwd: str, policy: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Block unleased large-file direct reads, salami-slicing, and shell read dumps (SIDECAR-GATE)."""
-    tool = (tool_name or "").lower()
-    max_lines = 600 if policy.get("max_direct_read_lines") is None else int(policy["max_direct_read_lines"])
-    if max_lines <= 0 or tool not in (READ_TOOLS_E1 | SHELL_TOOLS_E1): return None
-    max_slices = 2 if policy.get("max_salami_slices_per_file") is None else int(policy["max_salami_slices_per_file"])
-    exempt = set(policy.get("read_guard_exempt_paths") if policy.get("read_guard_exempt_paths") is not None else ["memory/codex/CONTEXT_MAP.md"])
-    root = Path(cwd).resolve()
-    handled, cm_verdict = _check_context_map_read_bound(tool, args, root)
-    if handled: return cm_verdict
-    if tool in SHELL_TOOLS_E1:
-        cmd_str = str(args.get("command") or args.get("CommandLine") or "")
-        large = [rel for p in _extract_shell_dump_targets(cmd_str, root) if (rel := _check_large_rel(p, root, exempt, max_lines)[0])]
-        if large and not consume_readonly_subagent_lease(cwd):
-            return {"allowed": False, "code": "SIDECAR-GATE", "reason": f"Direct shell read of large file '{large[0]}' (> {max_lines} lines) is blocked. Delegate to invoke_subagent(TypeName='research') / Task(subagent_type='Explore')."}
-        return None
-    raw_path = str(args.get("path") or args.get("Path") or args.get("file_path") or args.get("TargetFile") or args.get("file") or "")
-    if not raw_path or not (target := _resolve_in_root(raw_path, root)): return None
-    rel, total = _check_large_rel(target, root, exempt, max_lines)
-    if not rel: return None
-    span, _ = _parse_read_span(args, total)
-    if consume_readonly_subagent_lease(cwd):
-        return None if span <= max_lines else {"allowed": False, "code": "SIDECAR-GATE", "reason": f"Subagent read span {span} lines on '{rel}' exceeds {max_lines}. Chunk reads <= {max_lines} lines."}
-    if span > max_lines:
-        return {"allowed": False, "code": "SIDECAR-GATE", "reason": f"Direct read of '{rel}' ({span}/{total} lines > {max_lines}) is blocked. Delegate to invoke_subagent(TypeName='research') / Task(subagent_type='Explore')."}
-    state, now = load_read_guard_state(cwd), time.time()
-    raw_sl = state.get("slices") if isinstance(state.get("slices"), dict) else {}
-    slices = {k: r for k, v in raw_sl.items() if isinstance(v, list) and (r := [float(t) for t in v if now - float(t) < 120.0])}
-    slices.setdefault(rel, []).append(now)
-    state["slices"] = slices
-    save_read_guard_state(cwd, state)
-    if len(slices[rel]) > max_slices or len(slices) >= 2:
-        return {"allowed": False, "code": "SIDECAR-GATE", "reason": f"Blocked salami-slicing on '{rel}' ({total} lines > {max_lines}). Delegate to invoke_subagent(TypeName='research') / Task(subagent_type='Explore')."}
     return None
 
 

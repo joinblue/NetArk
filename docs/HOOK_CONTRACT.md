@@ -36,7 +36,7 @@ Use the fast path for natively supported hosts (`AGY`, `Claude Code`, `Pi Agent`
 ### 3.3 Three Output Dialects (`<dialect>`)
 - `agy`: Always exits `0`; prints stdout JSON:
   - `PreToolUse`: `{"decision": "allow" | "ask" | "deny", "reason": "..."}`
-  - `SessionStart`: `{"additionalContext": "..."}` | `PreInvocation`: `{"injectSteps": [{"ephemeralMessage": "..."}]}`
+  - `SessionStart` / `PreInvocation`: `{"injectSteps": [{"systemMessage": {"systemMessage": "..."}}]}`
 - `claude`: `allow` exits `0`; `ask` prints `{"permissionDecision": "ask", "message": "..."}` exits `0`; `deny` prints reason to `stderr` + `{"permissionDecision": "deny", "message": "..."}` to `stdout` and exits `2`.
 - `pi` *(recommended for custom `.ts` extensions & shell wrappers)*: `allow` exits `0`; `deny`/`ask` prints reason to `stderr` and exits `2`. Spawn `netark-mcp hook --hook-mode pi --cwd <root>` with JSON on `stdin` and block whenever exit code != `0`.
 

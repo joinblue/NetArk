@@ -11,6 +11,14 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from schemas.codebook_delta import (  # noqa: E402
+    build_codebook_delta,
+    compute_codebook_hash_key,
+    extract_codebook_snapshot,
+    is_compacted_payload,
+    load_agy_state,
+    write_agy_state,
+)
 from schemas.netark_dlp_core import scan_plaintext_secrets  # noqa: E402
 
 AGY_SESSION_LRU_CAP = 32
@@ -100,40 +108,74 @@ def pop_agy_post_alert(cwd: str) -> str:
 
 
 def _agy_session_keys(root: Path, payload: Optional[Dict[str, Any]]) -> Tuple[str, str, Optional[int]]:
-    rhash, p = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:12], payload if isinstance(payload, dict) else {}
-    raw_inv, inv_num = p.get("invocationNum"), None
-    if raw_inv not in (None, "") and not isinstance(raw_inv, bool):
-        try: inv_num = int(raw_inv)
-        except (TypeError, ValueError): pass  # noqa: silent-except
-    return rhash, str(p.get("conversationId") or "").strip(), inv_num
+    rhash = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:12]
+    p = payload if isinstance(payload, dict) else {}
+    conv_id = ""
+    for key in ("conversationId", "conversation_id", "sessionId", "session_id"):
+        val = p.get(key)
+        if isinstance(val, str) and val.strip():
+            conv_id = val.strip()
+            break
+    inv_num: Optional[int] = None
+    for key in ("invocationNum", "invocation_num"):
+        raw_inv = p.get(key)
+        if raw_inv is None or raw_inv == "" or isinstance(raw_inv, bool) or not isinstance(raw_inv, (int, str)):
+            continue
+        try:
+            inv_num = int(raw_inv)
+            break
+        except (TypeError, ValueError):
+            inv_num = None
+    return rhash, conv_id, inv_num
 
 
-def _update_agy_lru(session_key: str, cur_hash: str) -> Tuple[Optional[str], bool]:
+def _update_agy_lru(
+    session_key: str,
+    cur_hash: str,
+    curr_snap: Optional[Dict[str, Any]] = None,
+    inv_num: Optional[int] = None,
+) -> Tuple[Optional[str], bool]:
     state_file = _agy_session_state_path()
     try:
-        raw = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
-        data = raw if isinstance(raw, dict) else {}
-        raw_order, raw_hashes = (data.get("order") if isinstance(data.get("order"), list) else []), (data.get("hashes") if isinstance(data.get("hashes"), dict) else {})
-        prev_hash = raw_hashes.get(session_key) if isinstance(raw_hashes.get(session_key), str) else None
-        order = ([k for k in dict.fromkeys(raw_order) if isinstance(k, str) and k != session_key] + [session_key])[-AGY_SESSION_LRU_CAP:]
-        keep = set(order)
-        hashes = {**{str(k): str(v) for k, v in raw_hashes.items() if k in keep and v is not None}, session_key: cur_hash}
-        state_file.write_text(json.dumps({"order": order, "hashes": hashes}), encoding="utf-8")
+        state = load_agy_state(state_file)
+        prev_hash = state["hashes"].get(session_key)
+        write_agy_state(state_file, state, session_key, cur_hash, curr_snap, inv_num, AGY_SESSION_LRU_CAP)
         return prev_hash, prev_hash != cur_hash
-    except Exception: return None, True  # noqa: silent-except
+    except Exception:
+        return None, True
+
+
+def _eval_agy_pre_invocation(
+    root: Path, compact: str, payload: Optional[Dict[str, Any]] = None
+) -> Tuple[bool, bool, Optional[str]]:
+    _cleanup_legacy_agy_tmp_files()
+    if not compact:
+        return False, False, None
+    rhash, conv_id, inv_num = _agy_session_keys(root, payload)
+    if not conv_id and inv_num is None:
+        return True, True, None
+    curr_snap = extract_codebook_snapshot(compact)
+    cur_hash = compute_codebook_hash_key(curr_snap)
+    skey = f"{rhash}:{conv_id}" if conv_id else f"{rhash}:__inv__"
+    state_file = _agy_session_state_path()
+    try:
+        state = load_agy_state(state_file)
+        prev_hash, prev_snap, prev_inv = state["hashes"].get(skey), state["snapshots"].get(skey), state["inv_nums"].get(skey)
+        write_agy_state(state_file, state, skey, cur_hash, curr_snap, inv_num, AGY_SESSION_LRU_CAP)
+    except Exception:
+        return True, True, None
+    if prev_hash is None or (not conv_id and inv_num == 1) or is_compacted_payload(payload):
+        return True, True, None
+    if inv_num is not None and prev_inv is not None and inv_num < prev_inv:
+        return True, False, None
+    if prev_hash == cur_hash:
+        return False, False, None
+    return True, False, build_codebook_delta(prev_snap, curr_snap, compact)
 
 
 def _codebook_changed_for_agy(root: Path, compact: str, payload: Optional[Dict[str, Any]] = None) -> Tuple[bool, bool]:
-    _cleanup_legacy_agy_tmp_files()
-    if not compact: return False, False
-    cur_hash, (rhash, conv_id, inv_num) = hashlib.sha256(compact.encode("utf-8")).hexdigest()[:16], _agy_session_keys(root, payload)
-    if conv_id:
-        prev_hash, changed = _update_agy_lru(f"{rhash}:{conv_id}", cur_hash)
-        return (True, True) if prev_hash is None else (changed, False)
-    if inv_num is not None:
-        _, changed = _update_agy_lru(f"{rhash}:__inv__", cur_hash)
-        return (True, True) if inv_num == 1 else (changed, False)
-    return True, True
+    should_inject, is_first, _ = _eval_agy_pre_invocation(root, compact, payload)
+    return should_inject, is_first
 
 
 def _collect_active_side_tracks(root: Path) -> str:
@@ -215,7 +257,9 @@ def _run_session_start_mode(host: str, default_cwd: str, payload: Optional[Dict[
         if ctx:
             rhash, conv_id, inv_num = _agy_session_keys(root := Path(cwd).resolve(), payload)
             if (conv_id or inv_num is not None) and (compact := _load_compact_codebook(root)):
-                _update_agy_lru(f"{rhash}:{conv_id or '__inv__'}", hashlib.sha256(compact.encode("utf-8")).hexdigest()[:16])
+                curr_snap = extract_codebook_snapshot(compact)
+                skey = f"{rhash}:{conv_id}" if conv_id else f"{rhash}:__inv__"
+                _update_agy_lru(skey, compute_codebook_hash_key(curr_snap), curr_snap=curr_snap, inv_num=inv_num)
         print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}] if ctx else []}, ensure_ascii=False))
         return 0
     if ctx: print(ctx)
@@ -234,8 +278,13 @@ def _run_pre_invocation_mode(host: str, default_cwd: str, payload: Optional[Dict
     payload, cwd = _read_payload_and_cwd(default_cwd, payload)
     if host == "agy":
         compact = _load_compact_codebook(root := Path(cwd).resolve())
-        should_inject, is_first = _codebook_changed_for_agy(root, compact, payload)
-        msg = (build_session_context(cwd) if is_first else _format_refresh_codebook(compact)) if should_inject else ""
+        should_inject, is_first, delta_msg = _eval_agy_pre_invocation(root, compact, payload)
+        if not should_inject:
+            msg = ""
+        elif is_first:
+            msg = build_session_context(cwd)
+        else:
+            msg = delta_msg if delta_msg is not None else _format_refresh_codebook(compact)
         print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": s}} for s in (msg, pop_agy_post_alert(cwd)) if s]}, ensure_ascii=False))
         return 0
     ctx = build_session_context(cwd)

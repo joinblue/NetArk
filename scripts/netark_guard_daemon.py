@@ -25,7 +25,8 @@ from schemas.hook_lifecycle import (  # noqa: E402
 from schemas.netark_guard_core import (  # noqa: E402
     evaluate_command_and_path, load_enterprise_policy, normalize_and_deobfuscate, redact_sensitive_payload,
 )
-from schemas.ribc_gate import SUBAGENT_TOOL_NAMES, evaluate_subagent_invocation, format_guard_remediation  # noqa: E402
+from schemas.guard_remediation import format_guard_remediation  # noqa: E402
+from schemas.ribc_gate import SUBAGENT_TOOL_NAMES, evaluate_subagent_invocation  # noqa: E402
 from schemas.topology_graph import check_code_to_spec_drift, query_codebook_entry  # noqa: E402
 
 _FAST_PATH_TOOLS = {"bash", "run_command", "read", "read_file", "ls", "find", "grep", "write", "edit", "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}

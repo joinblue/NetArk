@@ -24,13 +24,13 @@ from scripts.netark_guard_daemon import (  # noqa: E402
 )
 from scripts.sync_doc_metadata import sync_governed_markdown  # noqa: E402
 
-NETARK_VERSION = "3.2.3"
+NETARK_VERSION = "3.2.4"
 
 MCP_SERVER_INSTRUCTIONS = (
     "NetArk is a Hook-first governance & memory harness: security, AST, RIBC, and handover checks run automatically via `netark-mcp hook`. "
     "Use these 3 MCP tools for memory & verification (NEVER whole-read `memory/codex/CONTEXT_MAP.md` past '## 2.'): "
     '(1) `netark_query(query="status:reviewing"|"status:draft"|"310:draft"|"<Topic>")` BEFORE reading/editing to resolve @D/@C/@G codes, status buckets, specs, topics, or 1-hop AST impact; '
-    "(2) `netark_record(intent, title, body, mode='preflight'|'write', target_path?)` for `memory/**/*.md` writes (or `edit_file` on existing `memory/**/*.md` in closed mode with PostToolUse sync); "
+    "(2) `netark_record(intent, title, body, mode='preflight'|'write', target_path?, preflight_token?)` for `memory/**/*.md` writes (commit passing preflight via `mode='write'` + `preflight_token` without resending body, or `edit_file` on existing `memory/**/*.md` in closed mode with PostToolUse sync); "
     '(3) `netark_guard(action="handover")` for session tracks/objective before memory triage, `oracle` for full-repo schema+DAG validation, `status` for policy status, '
     "or `setup` for the universal Hook CLI contract to wire hooks on any host (AGY, Claude, Pi .ts, Cursor, etc.)."
 )

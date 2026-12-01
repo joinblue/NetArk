@@ -8,9 +8,19 @@ before allowing Google Antigravity (`invoke_subagent`) or Claude Code (`Agent` /
 
 from __future__ import annotations
 
-import argparse, hashlib, json, re, sys, time
+import argparse, json, re, sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
+
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from schemas.guard_remediation import (  # noqa: E402,F401
+    REMEDIATION_REGISTRY, _CMD_REM, _DEF_REM, format_guard_remediation,
+)
+from schemas.read_guard import (  # noqa: E402,F401
+    _read_guard_state_file, consume_readonly_subagent_lease,
+    grant_readonly_subagent_lease, load_read_guard_state, save_read_guard_state,
+)
 
 # Only explicitly read-only / planning / review subagent roles bypass RIBC construction checks.
 RE_READONLY_ROLE = re.compile(
@@ -149,47 +159,6 @@ def _collect_subagent_tasks(tool_name: str, tool_args: Dict[str, Any]) -> List[T
     return tasks_to_check
 
 
-def _read_guard_state_file(cwd: str = ".") -> Path:
-    digest = hashlib.md5(str(Path(cwd).resolve()).encode("utf-8")).hexdigest()[:12]
-    return Path("/tmp") / f"netark_read_guard_{digest}.json"
-
-
-def load_read_guard_state(cwd: str = ".") -> Dict[str, Any]:
-    path = _read_guard_state_file(cwd)
-    if path.exists():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict): return data
-        except Exception:  # noqa: silent-except
-            pass
-    return {"lease_until": 0.0, "lease_quota": 0, "slices": {}}
-
-
-def save_read_guard_state(cwd: str, state: Dict[str, Any]) -> None:
-    try: _read_guard_state_file(cwd).write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-    except Exception:  # noqa: silent-except
-        pass
-
-
-def grant_readonly_subagent_lease(cwd: str = ".", ttl_sec: int = 180, quota: int = 15) -> None:
-    """Grant a temporary read-guard lease so readonly subagents can digest large files."""
-    state = load_read_guard_state(cwd)
-    state["lease_until"] = time.time() + ttl_sec
-    state["lease_quota"] = quota
-    state.setdefault("slices", {})
-    save_read_guard_state(cwd, state)
-
-
-def consume_readonly_subagent_lease(cwd: str = ".") -> bool:
-    """Consume one read unit if a valid, unexpired readonly subagent lease exists."""
-    state = load_read_guard_state(cwd)
-    if time.time() < float(state.get("lease_until", 0) or 0) and int(state.get("lease_quota", 0) or 0) > 0:
-        state["lease_quota"] = int(state.get("lease_quota", 0)) - 1
-        save_read_guard_state(cwd, state)
-        return True
-    return False
-
-
 def evaluate_subagent_invocation(tool_name: str, tool_args: Dict[str, Any], cwd: str = ".") -> Tuple[bool, str]:
     """Validate AGY (`invoke_subagent`), Claude (`Agent`/`Task`), or Pi subagent invocations."""
     if not isinstance(tool_args, dict):
@@ -204,42 +173,6 @@ def evaluate_subagent_invocation(tool_name: str, tool_args: Dict[str, Any], cwd:
     if has_readonly:
         grant_readonly_subagent_lease(cwd)
     return True, ""
-
-
-REMEDIATION_REGISTRY: Dict[str, Tuple[str, str]] = {
-    "SIDECAR-GATE": ("memory/specs/500_04_SHARD_NEXUS_HOOK_ENHANCEMENTS.md", "Delegate large-file digestion to invoke_subagent(TypeName='research') / Task(subagent_type='Explore')."),
-    "SPEC-RIBC-GATE": ("memory/specs/500_02_SHARD_RIBC_GATE.md", "Path A (Readonly): set Role/TypeName to a readonly whitelist role (research, Explore, Plan, scout, auditor, reviewer, challenger, architect). Path B (Construction): provide [R] path, [I] line cap, [B] 4Q boundaries (失敗回滾／省略欄位繼承／跨規則數值疊加／畸形輸入繞過), [C] 輸入輸出型別簽章＋至少 1 個測試標的（test_*.py / pytest / assert）或負向驗收案例 (>=60 chars)."),
-    "SEC-CRED": ("memory/codex/100_ARCH_RULES.md", "Never read/write .env*, auth.json, or key files; use os.environ.get('KEY_NAME') or *.example templates."),
-    "SEC-CONTROL-PLANE": ("memory/codex/100_ARCH_RULES.md", "Control-plane updates require explicit human confirmation or authorized governance mode."),
-    "SEC-CODE-PLACEMENT": ("memory/codex/100_ARCH_RULES.md", "Place business code under projects/<project_id>/{src,scripts,tests,configs}/ or tests under scratch/test_<name>.py."),
-    "SEC-PREWRITE-SECRET": ("memory/codex/100_ARCH_RULES.md", "Remove hardcoded secrets and read via os.environ.get('KEY_NAME') or process.env.KEY_NAME."),
-    "SEC-SSRF": ("memory/specs/100_01_SHARD_AST_DLP_GUARD.md", "Use public https:// URLs only; localhost, RFC1918 private IPs, and metadata endpoints are blocked."),
-    "SEC-XPIA-WEB": ("memory/specs/100_01_SHARD_AST_DLP_GUARD.md", "Sanitize untrusted web parameters and strip prompt-override or shell-pipe injection text."),
-    "SEC-DLP-EGRESS": ("memory/codex/100_ARCH_RULES.md", "Strip plaintext tokens/keys from outbound commands or replace them with redacted placeholders."),
-    "SEC-EXFIL-01": ("memory/codex/100_ARCH_RULES.md", "Remove secret environment variable expansions and command substitutions from outbound network commands."),
-    "MODULARITY-GATE": ("memory/codex/100_ARCH_RULES.md", "First explain your module-splitting plan vs reason for keeping a single file to the human, and only proceed after human confirmation (Allow or adding the path to modularity_exempt_paths)."),
-    "SCHEMA-403-PREFILL": ("memory/specs/500_01_SHARD_HOOK_LIFECYCLE.md", "Prepend the full YAML frontmatter skeleton, write notes to memory/wiki/, or run sync_doc_metadata.py --init."),
-    "SPEC-FILENAME-FORMAT": ("memory/specs/500_01_SHARD_HOOK_LIFECYCLE.md", "Rename the node to <domain>_<2-digit-seq>_<UPPER_SLUG>.md using the suggested next sequence."),
-    "MCP-PROB-01-REDIRECT": ("memory/specs/500_03_SHARD_CLOSED_MCP_PACKAGE.md", "Use MCP netark_record(intent=..., title=..., body=..., mode='preflight'|'write') instead of direct writes."),
-    "SPEC-AST-SYNC-GATE": ("memory/specs/500_04_SHARD_NEXUS_HOOK_ENHANCEMENTS.md", "Cite real AST public symbols from affected_paths or tag planned/new files with stub/new intent."),
-    "SPEC-BLUEPRINT-REQUIRED": ("memory/specs/500_05_SHARD_LIFECYCLE_AND_STEP_GATE.md", "Create a Master Blueprint (netark_record intent='blueprint') first, then bind this shard spec via topology.parent_blueprint."),
-    "STUB-FIRST-GATE": ("memory/specs/500_05_SHARD_LIFECYCLE_AND_STEP_GATE.md", "Bind the new module in a draft/reviewing Spec's topology.stub_paths -> create a Python stub skeleton (pass/.../raise NotImplementedError) -> promote Spec to status: 'stub_ready' -> implement full code."),
-    "CODE-ARROW-NESTING": ("memory/specs/100_01_SHARD_AST_DLP_GUARD.md", "Flatten control-flow nesting to <=4 layers using Early-Return guard clauses or helper functions."),
-    "CODE-SILENT-EXCEPT": ("memory/specs/100_01_SHARD_AST_DLP_GUARD.md", "Handle or log exceptions explicitly, or annotate intentional fallbacks with '# noqa: silent-except'."),
-    "CODE-NESTED-LOOPS": ("memory/specs/100_01_SHARD_AST_DLP_GUARD.md", "Flatten loop nesting to <=2 layers via helper extraction or dict/set lookups."),
-    "CODE-GOD-FUNCTION": ("memory/specs/100_01_SHARD_AST_DLP_GUARD.md", "Refactor functions exceeding 70 effective lines into smaller single-purpose helpers."),
-}
-_CMD_REM = ("memory/specs/100_01_SHARD_AST_DLP_GUARD.md", "Avoid destructive rm/disk-format/chmod-root or remote curl|sh execution patterns.")
-_DEF_REM = ("memory/codex/100_ARCH_RULES.md", "Review the policy reason above and choose a compliant workspace-safe alternative.")
-
-
-def format_guard_remediation(code: str, reason: str) -> str:
-    """Append standardized [RuleDoc] and [SuggestedAlternative] pointers unless already present."""
-    base = (reason or "Blocked by policy.").rstrip()
-    if "[RuleDoc]" in base:
-        return base
-    doc, alt = REMEDIATION_REGISTRY.get(code) or (_CMD_REM if code.startswith("SEC-CMD-") else _DEF_REM)
-    return f"{base}\n  [RuleDoc]: {doc}\n  [SuggestedAlternative]: {alt}"
 
 
 def _format_prescription(role_label: str, missing_items: List[str]) -> str:

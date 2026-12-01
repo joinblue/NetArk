@@ -83,20 +83,20 @@ def detect_unlinked_topology_references(node_id: str, fm: Dict[str, Any], body: 
     """Detects when an active (`verified`/`draft`) spec/audit explicitly references other `verified` spec/audit nodes while topology links are empty."""
     if fm.get("status", "") not in ("verified", "draft") or fm.get("artifact_type", "") in WIKI_TYPES:
         return []
-    topo = fm.get("topology", {}) or {}
-    declared_refs = set((topo.get("depends_on") or []) + (topo.get("supersedes") or []) + (topo.get("conflicts_with") or []) + (topo.get("shard_modules") or []) + ([topo["parent_blueprint"]] if topo.get("parent_blueprint") else []) + (fm.get("outbound_links") or []))
+    topo = fm.get("topology") if isinstance(fm.get("topology"), dict) else {}
+    declared_refs = {x for src in (topo.get("depends_on"), topo.get("supersedes"), topo.get("conflicts_with"), topo.get("shard_modules"), topo.get("outbound_links"), fm.get("outbound_links")) if isinstance(src, (list, tuple, set)) for x in src if isinstance(x, str)} | ({topo["parent_blueprint"]} if isinstance(topo.get("parent_blueprint"), str) and topo["parent_blueprint"] else set())
     unlinked_targets: List[str] = []
     for target_id, target_fm in sorted(all_nodes.items()):
         if target_id == node_id or target_fm.get("status") != "verified" or target_fm.get("artifact_type") not in ("spec", "audit"):
             continue
-        target_key = target_fm.get("context_index", {}).get("node_key", "")
+        target_key = target_ci.get("node_key", "") if isinstance(target_ci := target_fm.get("context_index"), dict) else ""
         if target_id in declared_refs or (target_key and target_key in declared_refs):
             continue
         if target_id in body or (target_key and target_key in body):
             unlinked_targets.append(f"{target_id} ({target_key})" if target_key else target_id)
     if not unlinked_targets:
         return []
-    return [f"[AS-06 Pending Topology Alignment] 節點 {node_id} 內文提及活躍節點 {', '.join(unlinked_targets)}，但標頭尚未宣告拓撲關聯（若為一般引用請加入 `topology.depends_on`；若為新版取代舊版，請補齊 `supersedes` 並將舊節點降級為 archived/deprecated）。"]
+    return [f"[AS-06 Pending Topology Alignment] 節點 {node_id} 內文提及活躍節點 {', '.join(unlinked_targets)}，但標頭尚未宣告拓撲關聯（若為相依關係請加入 `topology.depends_on`；若為前向引用／修復承接請加入 `topology.outbound_links` 以避免循環依賴；若為新版取代舊版，請補齊 `supersedes` 並將舊節點降級為 archived/deprecated）。"]
 
 
 def check_topology_graph(nodes: Dict[str, Dict[str, Any]]) -> List[str]:

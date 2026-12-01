@@ -13,16 +13,14 @@ if str(ROOT_DIR) not in sys.path:
 
 from schemas import schema_validator as sv  # noqa: E402
 from schemas.codebook_compiler import render_context_map, render_private_context_map  # noqa: E402
-from schemas.doc_initializer import (  # noqa: E402
-    allocate_next_node_id, collect_existing_node_ids_and_keys, collect_existing_topics,
-    normalize_scope_profile, normalize_topic_tag, render_core_memory_template,
-)
+from schemas.doc_initializer import allocate_next_node_id, collect_existing_node_ids_and_keys, collect_existing_topics, normalize_scope_profile, normalize_topic_tag, render_core_memory_template  # noqa: E402
 from schemas.guard_slots_and_audit import _resolve_audit_path, verify_enterprise_license  # noqa: E402
 from schemas.mcp_record_builder import (  # noqa: E402,F401
     INTENT_ROUTES, _build_record_frontmatter, _dump_yaml_frontmatter, _emit_yaml_lines,
     _load_existing_frontmatter, _merge_existing_record_args, _prepare_record_body,
     _resolve_record_target, _validate_path_list, _validate_record_inputs, collect_spec_negative_warnings,
 )
+from schemas.preflight_cache import consume_preflight_token, mint_preflight_token, prepare_record_args_with_token  # noqa: E402
 from schemas.topology_graph import check_topology_graph, load_all_memory_nodes, parse_markdown_frontmatter, query_codebook_entry  # noqa: E402
 from scripts.auto_update_map import build_public_and_private_indices, verify_no_plaintext_secrets_before_index_write  # noqa: E402
 from scripts.netark_init import CORE_MEMORY_MAP, DEFAULT_ENTERPRISE_POLICY  # noqa: E402
@@ -30,7 +28,7 @@ from scripts.sync_doc_metadata import apply_supersedes_transitions, load_all_nod
 
 MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {"name": "netark_query", "description": "Call FIRST before reading files or guessing paths. Resolves abbreviated codebook IDs (e.g. '310.18' -> exact '*_NOTE.md' path; 'C15' -> file path + exact function line_start/line_end), status buckets ('status:reviewing'|'status:draft'|'310:draft'), topics, or 1-hop AST impact. Use returned path & line ranges for sliced reads instead of whole-file reads.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "Code/key/topic/bucket: '310.18' | 'C15' | 'status:reviewing' | 'status:draft' | '310:draft' | '<Topic>'"}, "project_id": {"type": "string"}}, "required": ["query"]}, "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
-    {"name": "netark_record", "description": "REQUIRED for ALL creating/updating of memory/**/*.md files (NEVER raw-write memory files). Pass optional target_path to update existing memory/**/*.md in-place. Run mode='preflight' first to validate schema, paths, and epistemic tags, then mode='write' to persist and auto-refresh CONTEXT_MAP.md.", "inputSchema": {"type": "object", "properties": {"intent": {"enum": ["wiki", "note", "sop", "glossary", "blueprint", "spec", "audit", "handover"]}, "title": {"type": "string"}, "body": {"type": "string"}, "mode": {"enum": ["preflight", "write"]}, "target_path": {"type": "string"}, "domain_code": {}, "slug": {}, "topic": {}, "parent_blueprint": {}, "shard_modules": {}, "stub_paths": {}, "scope_profile": {}, "supersedes": {}, "relates_to": {}, "affected_paths": {}}, "required": ["intent", "title", "body"]}, "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
+    {"name": "netark_record", "description": "REQUIRED for ALL creating/updating of memory/**/*.md files (NEVER raw-write memory files). Pass optional target_path to update existing files in-place. Run mode='preflight' first (returns preflight_token on pass), then mode='write' with preflight_token (no need to resend body) to persist & auto-refresh CONTEXT_MAP.md.", "inputSchema": {"type": "object", "properties": {"intent": {"enum": ["wiki", "note", "sop", "glossary", "blueprint", "spec", "audit", "handover"]}, "title": {"type": "string"}, "body": {"type": "string"}, "mode": {"enum": ["preflight", "write"]}, "preflight_token": {"type": "string", "description": "Token from passing preflight; commit with mode='write' without resending body"}, "target_path": {"type": "string"}, "domain_code": {}, "slug": {}, "topic": {}, "parent_blueprint": {}, "shard_modules": {}, "stub_paths": {}, "scope_profile": {}, "supersedes": {}, "relates_to": {}, "affected_paths": {}}, "required": []}, "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
     {"name": "netark_guard", "description": "Read-only governance diagnostics (NEVER whole-read CONTEXT_MAP.md past '## 2.'). Use 'handover' BEFORE triaging memory for active tracks/objective; 'oracle' after multi-file/spec edits for full schema+DAG check; 'status' for policy/license/dashboard URL; 'setup' for host hook CLI contract.", "inputSchema": {"type": "object", "properties": {"action": {"enum": ["status", "oracle", "handover", "setup"], "description": "handover=tracks/objective; oracle=schema+DAG; status=policy/dashboard; setup=hook contract"}}, "required": ["action"]}, "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
 ]
 
@@ -103,7 +101,9 @@ def _write_and_validate_record(target_path: Path, existed: bool, rendered: str, 
 
 
 def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any]) -> Dict[str, Any]:
-    intent = str(args.get("intent") or "").strip().lower()
+    eff_args, active_tok, tok_err = prepare_record_args_with_token(args, root)
+    if tok_err or eff_args is None: return {"ok": False, "mode": str(args.get("mode") or "write").strip().lower(), "errors": [tok_err or "[PreflightToken] Invalid token."], "prescriptions": ["Run mode='preflight' to mint a valid preflight_token, or pass intent/title/body directly."], "license": lic}
+    args, intent = eff_args, str(eff_args.get("intent") or "").strip().lower()
     if intent not in INTENT_ROUTES:
         return {"ok": False, "errors": [f"Unknown intent '{intent}'."], "prescriptions": ["Use wiki|note|sop|glossary|blueprint|spec|audit|handover."], "license": lic}
     mode, title, body = str(args.get("mode") or "write").strip().lower(), str(args.get("title") or ""), str(args.get("body") or "")
@@ -130,6 +130,7 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
         pre: Dict[str, Any] = {"ok": len(errors) == 0, "mode": mode, "target_path": rel_path, "epistemic_profile": counts, "prose_lines": prose_lc, "budget": budget, "existing_topics": existing_topics, "topic": resolved_topic, "errors": errors, "prescriptions": prescriptions, "license": lic}
         if norm_scope is not None: pre["scope_profile"] = norm_scope
         if warnings: pre["warnings"] = warnings
+        if mode == "preflight" and not errors: pre["preflight_token"] = mint_preflight_token(args, root)
         return pre
     node_id = existing_nid or allocate_next_node_id(root / "memory")
     fm = _build_record_frontmatter(node_id, art_type, dom, node_slug, title, rel_path, sv.compute_body_checksum(body_clean), counts, body_clean, args.get("relates_to"), args.get("affected_paths"), root, args.get("stub_paths"), resolved_topic, bool(raw_topic), args.get("parent_blueprint"), args.get("shard_modules"), args.get("supersedes"), norm_scope, existing_fm=existing_fm)
@@ -137,6 +138,7 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
     if (val_errs := _write_and_validate_record(root / rel_path, existed, rendered, fm, root)):
         return {"ok": False, "mode": "write", "target_path": rel_path, "errors": val_errs, "prescriptions": ["Fix validation errors and retry."], "license": lic}
     compile_and_write_indices(root)
+    if active_tok: consume_preflight_token(active_tok, root)
     return {"ok": True, "mode": "write", "node_id": node_id, "node_key": fm["context_index"]["node_key"], "target_path": rel_path, "status": fm["status"], "topic": resolved_topic, "epistemic_profile": counts, "license": lic}
 
 

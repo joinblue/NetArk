@@ -17,7 +17,8 @@ from schemas.netark_dlp_core import (  # noqa: E402,F401
     calculate_shannon_entropy, check_enterprise_feature, check_prewrite_secret_lint, load_enterprise_policy,
     normalize_and_deobfuscate, redact_sensitive_payload, scan_plaintext_secrets, scan_secrets_and_entropy,
 )
-from schemas.workspace_placement_guard import check_code_placement, check_direct_read_guard, check_web_and_ssrf_guard  # noqa: E402
+from schemas.read_guard import check_direct_read_guard  # noqa: E402
+from schemas.workspace_placement_guard import check_code_placement, check_web_and_ssrf_guard  # noqa: E402
 
 PROTECTED_CONTROL_PATHS = (".netark/", ".agents/", ".claude/", ".github/workflows/", "schemas/", "scripts/")
 WRITE_TOOLS = {"write", "edit", "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "multiedit", "replace"}
