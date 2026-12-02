@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetArk Playground — Real Dashboard, Guardrail Arena &amp; Auditor</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js" defer></script>
+  <script src="./i18n_presets.js" defer></script>
+  <script src="./workspace_loaders.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header class="pg-header">
+    <div class="pg-brand">
+      <div class="pg-emblem" aria-hidden="true">◈</div>
+      <div class="pg-brand-text">
+        <h1>NetArk Playground</h1>
+        <p class="pg-subtitle" data-i18n="subtitle">Unmodified Real Dashboard · Live PreToolUse Guardrail Arena · Browser WebAssembly</p>
+      </div>
+    </div>
+    <div class="pg-header-meta">
+      <div class="lang-toggle" role="group" aria-label="Language switcher">
+        <button type="button" id="langToggleEn" class="lang-btn active" data-lang="en" aria-pressed="true">EN</button>
+        <button type="button" id="langToggleZh" class="lang-btn" data-lang="zh-TW" aria-pressed="false">繁中</button>
+      </div>
+      <span id="runtimeStatusBadge" class="status-pill status-loading" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="runtimeStatusText" data-i18n="statusBooting">Booting WebAssembly…</span>
+      </span>
+      <span id="engineVersionBadge" class="meta-pill">v—</span>
+      <a class="meta-link" href="https://github.com/joinblue/NetArk" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="meta-link" href="https://pypi.org/project/netark-mcp/" target="_blank" rel="noopener noreferrer">PyPI</a>
+    </div>
+  </header>
+
+  <nav class="pg-tabs" role="tablist" aria-label="Playground Views">
+    <button
+      type="button"
+      class="pg-tab-btn active"
+      role="tab"
+      aria-selected="true"
+      aria-controls="panel-dashboard"
+      data-playground-tab="dashboard"
+      data-i18n="tabDashboard"
+    >
+      Live Real Dashboard
+    </button>
+    <button
+      type="button"
+      class="pg-tab-btn"
+      role="tab"
+      aria-selected="false"
+      aria-controls="panel-arena"
+      data-playground-tab="arena"
+      data-i18n="tabArena"
+    >
+      PreToolUse Guardrail Arena
+    </button>
+    <button
+      type="button"
+      class="pg-tab-btn"
+      role="tab"
+      aria-selected="false"
+      aria-controls="panel-auditor"
+      data-playground-tab="auditor"
+      data-i18n="tabAuditor"
+    >
+      Code &amp; Context Auditor
+    </button>
+    <button
+      type="button"
+      class="pg-tab-btn"
+      role="tab"
+      aria-selected="false"
+      aria-controls="panel-metrics"
+      data-playground-tab="metrics"
+      data-i18n="tabMetrics"
+    >
+      Architecture &amp; Verifiable Metrics
+    </button>
+  </nav>
+
+  <main class="pg-main">
+    <!-- TAB 1: LIVE REAL DASHBOARD -->
+    <section id="panel-dashboard" class="pg-panel active" role="tabpanel" data-panel="dashboard">
+      <div class="source-toolbar">
+        <div class="toolbar-actions">
+          <button type="button" id="btnLoadDefault" class="btn btn-primary" data-i18n="btnLoadDefault" disabled>
+            Default: NetArk Repo
+          </button>
+          <input
+            type="file"
+            id="localFolderInput"
+            webkitdirectory
+            multiple
+            disabled
+            class="sr-only"
+            aria-label="Load local folder into browser memory"
+          />
+          <label for="localFolderInput" id="btnLocalFolder" class="btn btn-secondary is-disabled" tabindex="-1" aria-disabled="true" data-i18n="btnLocalFolder">
+            Load Local Folder
+          </label>
+          <form id="githubRepoForm" class="github-form" novalidate>
+            <input
+              type="text"
+              id="githubRepoInput"
+              class="text-input"
+              placeholder="owner/repo (public GitHub)"
+              data-i18n-placeholder="githubPlaceholder"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Public GitHub repository slug"
+            />
+            <button type="submit" id="btnLoadGithub" class="btn btn-gold" data-i18n="btnLoadGithub" disabled>
+              Load GitHub Repo
+            </button>
+          </form>
+        </div>
+        <div id="workspaceStatus" class="workspace-status" data-i18n="wsInitializing">
+          Initializing live NetArk workspace in browser memory…
+        </div>
+      </div>
+
+      <div id="workspaceErrorBanner" class="banner banner-error" role="alert" hidden>
+        <div class="banner-body">
+          <strong class="banner-title" data-i18n="wsErrTitle">Workspace Load Rejected (Previous Dashboard Preserved)</strong>
+          <p id="workspaceErrorText" class="banner-text"></p>
+        </div>
+        <button type="button" id="btnDismissError" class="btn-icon" aria-label="Dismiss error">✕</button>
+      </div>
+
+      <div id="zeroMemoryBanner" class="banner banner-info" hidden>
+        <div class="banner-body">
+          <strong class="banner-title" data-i18n="zeroMemTitle">Code-Only Workspace Detected (0 Governed Memory Nodes)</strong>
+          <p class="banner-text">
+            <span data-i18n="zeroMemBodyPrefix">This repository has no governed memory markdown nodes yet, so the Dashboard opens on Code Health &amp; enables AST code nodes in Graph View. To add full memory governance locally:</span>
+            <code class="cmd-chip">pip install netark-mcp &amp;&amp; netark-mcp init</code>
+          </p>
+        </div>
+      </div>
+
+      <div class="dashboard-stage">
+        <div id="dashboardLoadingOverlay" class="loading-overlay">
+          <div class="spinner" aria-hidden="true"></div>
+          <p id="loadingOverlayText" class="loading-title" data-i18n="loadingTitleBoot">Loading browser Python runtime &amp; mounting NetArk engine…</p>
+          <p class="loading-sub" data-i18n="loadingSub">100% client-side execution · zero backend servers · real Python governance engine</p>
+        </div>
+        <iframe
+          id="dashboardFrame"
+          title="NetArk Real Dashboard"
+          class="dashboard-frame"
+          src="about:blank"
+        ></iframe>
+      </div>
+    </section>
+
+    <!-- TAB 2: PRETOOLUSE GUARDRAIL ARENA -->
+    <section id="panel-arena" class="pg-panel" role="tabpanel" data-panel="arena" hidden>
+      <div class="transparency-banner">
+        <span class="badge-patina" data-i18n="arenaBannerBadge">STATELESS BROWSER SANDBOX</span>
+        <p data-i18n="arenaBannerText">
+          Real NetArk Tier-0 guardrails, DLP secret scanner, read-boundary gates, and Python AST checks execute byte-for-byte in your browser inside an isolated sandbox.
+        </p>
+      </div>
+
+      <div class="arena-grid">
+        <article class="card">
+          <div class="card-header">
+            <h2 data-i18n="arenaSimTitle">PreToolUse Payload Simulator</h2>
+            <span class="card-hint" data-i18n="arenaSimHint">Pick a scenario or edit fields directly</span>
+          </div>
+
+          <div class="preset-grid" role="group" aria-label="PreToolUse Test Presets">
+            <button type="button" class="preset-btn preset-attack" data-preset="sec-cred">🔐 Read .env Secrets</button>
+            <button type="button" class="preset-btn preset-attack" data-preset="sec-prewrite">🔑 Hardcode API Key</button>
+            <button type="button" class="preset-btn preset-attack" data-preset="context-map-gate">🗺️ Whole-Read Context Map</button>
+            <button type="button" class="preset-btn preset-attack" data-preset="sidecar-gate">📚 Read 650-Line Log</button>
+            <button type="button" class="preset-btn preset-attack" data-preset="hyg-nesting">🪆 Deep Nesting (&gt;4 Levels)</button>
+            <button type="button" class="preset-btn preset-attack" data-preset="hyg-silent-except">🙈 Silent Except: Pass</button>
+            <button type="button" class="preset-btn preset-attack" data-preset="path-boundary">🚧 Escape to /etc/passwd</button>
+            <button type="button" class="preset-btn preset-safe" data-preset="safe-allow">✅ Clean Python Module</button>
+          </div>
+
+          <div id="arenaScenarioBox" class="scenario-box">
+            <strong id="arenaScenarioTitle" class="scenario-title">Credential File Protection (SEC-CRED)</strong>
+            <p id="arenaScenarioDesc" class="scenario-desc">An AI agent tries to read .env directly. NetArk intercepts credential files before secrets enter model context.</p>
+          </div>
+
+          <div class="arena-form">
+            <div class="arena-form-row">
+              <div class="field-group field-tool">
+                <label class="field-label" for="arenaToolSelect" data-i18n="arenaToolLabel">Tool Name</label>
+                <select id="arenaToolSelect" class="select-input">
+                  <option value="read_file">read_file</option>
+                  <option value="write_file">write_file</option>
+                  <option value="run_command">run_command</option>
+                </select>
+              </div>
+              <div class="field-group field-grow">
+                <label class="field-label" id="arenaTargetLabel" for="arenaTargetInput" data-i18n="arenaPathLabel">Target Path</label>
+                <input
+                  type="text"
+                  id="arenaTargetInput"
+                  class="text-input text-input-full"
+                  placeholder="e.g. src/app.py or .env"
+                  spellcheck="false"
+                />
+              </div>
+            </div>
+
+            <div id="arenaLineRangeRow" class="arena-form-row">
+              <div class="field-group field-half">
+                <label class="field-label" for="arenaStartLine" data-i18n="arenaStartLineLabel">Start Line (Optional)</label>
+                <input type="number" id="arenaStartLine" class="text-input text-input-full" min="1" placeholder="1" />
+              </div>
+              <div class="field-group field-half">
+                <label class="field-label" for="arenaEndLine" data-i18n="arenaEndLineLabel">End Line (Optional)</label>
+                <input type="number" id="arenaEndLine" class="text-input text-input-full" min="1" placeholder="200" />
+              </div>
+            </div>
+
+            <div id="arenaContentRow" class="field-group" hidden>
+              <label class="field-label" for="arenaContentInput" data-i18n="arenaContentLabel">File Content (Multiline Code)</label>
+              <textarea
+                id="arenaContentInput"
+                class="code-textarea"
+                rows="6"
+                spellcheck="false"
+              ></textarea>
+            </div>
+          </div>
+
+          <label class="field-label" for="arenaPayload" data-i18n="arenaJsonLabel">Raw Tool Call JSON Payload (Source of Truth)</label>
+          <textarea
+            id="arenaPayload"
+            class="code-textarea"
+            rows="7"
+            spellcheck="false"
+            aria-label="PreToolUse JSON payload"
+          ></textarea>
+
+          <div class="card-actions">
+            <button type="button" id="btnRunInspect" class="btn btn-gold" data-i18n="btnRunInspect" disabled>
+              Inspect Tool Call
+            </button>
+          </div>
+        </article>
+
+        <article class="card verdict-card">
+          <div class="card-header">
+            <h2 data-i18n="verdictTitle">Guardrail Verdict</h2>
+            <div class="verdict-badges">
+              <span id="verdictDecision" class="decision-badge decision-idle">IDLE</span>
+              <span class="exit-pill"><span data-i18n="verdictExitLabel">Exit</span> <strong id="verdictExitCode">—</strong></span>
+            </div>
+          </div>
+
+          <dl class="verdict-dl">
+            <div class="verdict-row">
+              <dt data-i18n="verdictRuleCode">Rule Code</dt>
+              <dd><code id="verdictCode" class="mono-accent">—</code></dd>
+            </div>
+            <div class="verdict-row">
+              <dt data-i18n="verdictReason">Reason</dt>
+              <dd id="verdictReason" data-i18n="verdictIdleReason">Select a preset or submit a tool call payload to evaluate.</dd>
+            </div>
+            <div class="verdict-row">
+              <dt data-i18n="verdictRuleDoc">Policy Reference (RuleDoc)</dt>
+              <dd><code id="verdictRuleDoc" class="mono-muted">—</code></dd>
+            </div>
+            <div class="verdict-row">
+              <dt data-i18n="verdictAlt">Suggested Alternative</dt>
+              <dd id="verdictAlt">—</dd>
+            </div>
+          </dl>
+
+          <div class="findings-block">
+            <h3 data-i18n="verdictFindingsTitle">Detailed Findings</h3>
+            <div id="verdictFindings" class="findings-list">
+              <p class="empty-muted" data-i18n="verdictIdleFindings">No structured findings yet.</p>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- TAB 3: CODE & CONTEXT AUDITOR -->
+    <section id="panel-auditor" class="pg-panel" role="tabpanel" data-panel="auditor" hidden>
+      <div class="transparency-banner">
+        <span class="badge-patina" data-i18n="auditorBannerBadge">100% LOCAL IN-BROWSER AUDIT</span>
+        <p data-i18n="auditorBannerText">
+          Analyze Python AST hygiene (nesting depth &amp; silent exceptions), effective lines, token budget, and plaintext secrets locally—files never leave your browser.
+        </p>
+      </div>
+
+      <article class="card auditor-card">
+        <div class="card-header">
+          <h2 data-i18n="auditorTitle">Code &amp; Context Auditor</h2>
+          <span class="card-hint" data-i18n="auditorHint">Drop a file, pick a sample, or paste code below</span>
+        </div>
+
+        <div class="sample-bar">
+          <span class="sample-label" data-i18n="auditorSamplesLabel">Quick Samples</span>
+          <div class="sample-chips" role="group" aria-label="Auditor Quick Samples">
+            <button type="button" class="sample-chip" data-audit-sample="nesting">🪆 Deep Nesting (.py)</button>
+            <button type="button" class="sample-chip" data-audit-sample="secret">🔑 Hardcoded Secret (.py)</button>
+            <button type="button" class="sample-chip" data-audit-sample="clean">✅ Clean Utility (.py)</button>
+            <button type="button" class="sample-chip" data-audit-sample="markdown">📄 Markdown Spec (.md)</button>
+          </div>
+        </div>
+
+        <div id="auditDropZone" class="drop-zone">
+          <input
+            type="file"
+            id="auditFileInput"
+            class="sr-only"
+            accept=".py,.js,.ts,.tsx,.jsx,.md,.markdown,.json,.txt,.sh,.yml,.yaml"
+            aria-label="Upload a local file to audit"
+          />
+          <div class="drop-zone-copy">
+            <strong class="drop-zone-title" data-i18n="auditorDropTitle">Drop a local file here or browse from your device</strong>
+            <span class="drop-zone-hint" data-i18n="auditorDropHint">Supports .py, .js, .ts, .tsx, .jsx, .md, .json, .txt, .sh, .yml, .yaml · Max 512 KB · UTF-8 text only</span>
+          </div>
+          <label for="auditFileInput" id="btnAuditUpload" class="btn btn-secondary" tabindex="0" data-i18n="btnAuditUpload">
+            Choose Local File
+          </label>
+        </div>
+
+        <div id="auditErrorBanner" class="banner banner-error" role="alert" hidden>
+          <div class="banner-body">
+            <strong class="banner-title" data-i18n="auditErrTitle">File Rejected (Current Editor Content Preserved)</strong>
+            <p id="auditErrorText" class="banner-text"></p>
+          </div>
+          <button type="button" id="btnDismissAuditError" class="btn-icon" aria-label="Dismiss error">✕</button>
+        </div>
+
+        <div class="auditor-controls">
+          <div class="field-group">
+            <label class="field-label" for="auditFilename" data-i18n="auditFilenameLabel">Virtual Filename</label>
+            <input
+              type="text"
+              id="auditFilename"
+              class="text-input"
+              value="snippet.py"
+              spellcheck="false"
+            />
+          </div>
+          <button type="button" id="btnRunAudit" class="btn btn-primary" data-i18n="btnRunAudit" disabled>
+            Run AST &amp; DLP Audit
+          </button>
+        </div>
+
+        <label class="field-label" for="auditCode" data-i18n="auditCodeLabel">Source Code or Markdown Context</label>
+        <textarea
+          id="auditCode"
+          class="code-textarea"
+          rows="9"
+          spellcheck="false"
+        >def process_event(flag_a, flag_b, flag_c, flag_d, flag_e):
+    if flag_a:
+        if flag_b:
+            if flag_c:
+                if flag_d:
+                    if flag_e:
+                        return "too-deep"
+    return "ok"
+</textarea>
+
+        <div id="auditOutput" class="audit-output">
+          <p class="empty-muted" data-i18n="auditIdleHint">Click "Run AST &amp; DLP Audit" or load a sample/file to inspect code hygiene and secret patterns.</p>
+        </div>
+      </article>
+    </section>
+
+    <!-- TAB 4: ARCHITECTURE & VERIFIABLE METRICS -->
+    <section id="panel-metrics" class="pg-panel" role="tabpanel" data-panel="metrics" hidden>
+      <div class="card">
+        <div class="card-header">
+          <h2 data-i18n="metricsTitle">Live Workspace Static Metrics</h2>
+          <span id="metricsWorkspaceTag" class="meta-pill">Workspace: —</span>
+        </div>
+        <p class="section-lead" data-i18n="metricsLead">
+          Why this tab exists: live, deterministic proof that the real NetArk Python engine is running unmodified in your browser—an honest alternative to unmeasured benchmark curves.
+        </p>
+        <div id="metricsKpiGrid" class="kpi-grid"></div>
+      </div>
+
+      <div class="metrics-split">
+        <article class="card">
+          <div class="card-header">
+            <h2 data-i18n="provTitle">Runtime Build &amp; Provenance</h2>
+            <span id="packagingIsolatedBadge" class="badge-patina">Checking…</span>
+          </div>
+          <div class="table-wrap">
+            <table class="metrics-table">
+              <tbody id="provenanceTableBody"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2 data-i18n="covTitle">Engine Coverage &amp; Evals Roadmap</h2>
+            <span class="meta-pill" data-i18n="zeroSynthPill">Zero Synthetic Charts</span>
+          </div>
+          <div class="table-wrap">
+            <table class="metrics-table">
+              <tbody id="coverageTableBody"></tbody>
+            </table>
+          </div>
+          <div class="honesty-note">
+            <strong data-i18n="honestyTitle">Epistemic Transparency:</strong>
+            <span data-i18n="honestyBody">This Playground displays only reproducible static code hygiene, symbol topology, secret-scan, and policy coverage metrics computed directly from live source files. Multi-turn agent benchmark evaluations are tracked separately on our public roadmap—never fabricated as static charts.</span>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
