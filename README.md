@@ -3,12 +3,13 @@
 **Zero-Dependency Deterministic AI Coding Harness & Portable Markdown Governance MCP.**
 
 [![CI](https://github.com/joinblue/NetArk/actions/workflows/ci.yml/badge.svg)](https://github.com/joinblue/NetArk/actions/workflows/ci.yml)
+[![Live Playground](https://img.shields.io/badge/Live%20Playground-Try%20in%20Browser%20(WASM)-10b981.svg)](https://joinblue.github.io/NetArk/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Dependencies: 0](https://img.shields.io/badge/dependencies-0%20(pure%20stdlib)-brightgreen.svg)](pyproject.toml)
 [![MCP Tools: 3](https://img.shields.io/badge/MCP%20schema-3%20tools%20%3C600%20tokens-0ea5e9.svg)](docs/QUICKSTART.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-yellow.svg)](LICENSE)
 
-**English** | [繁體中文](README.zh-TW.md)
+**English** | [繁體中文](README.zh-TW.md) | [🚀 Live Interactive Playground](https://joinblue.github.io/NetArk/)
 
 NetArk gives AI coding agents (Claude Code, Google Antigravity, Pi Agent, and custom MCP hosts) **deterministic pre-write AST/secret guardrails** and a **Git-portable Markdown memory graph** — packaged as a single pure-stdlib Python CLI (`netark-mcp`) with **0 runtime files** dropped into your repository.
 
@@ -141,6 +142,8 @@ Auto-starts on `http://127.0.0.1:8765` alongside `netark-mcp serve` (auto-reuses
 netark-mcp dashboard --cwd . --port 8765
 ```
 
+> **Try it now with zero install:** Open the **[Live Interactive Playground](https://joinblue.github.io/NetArk/)** to explore the unmodified real Dashboard, test PreToolUse guardrails, and audit local scripts 100% client-side in your browser (Pyodide WASM · EN / 繁中).
+
 ---
 
 ## 3 High-Cohesion MCP Tools
@@ -166,6 +169,7 @@ netark-mcp dashboard --cwd . --port 8765
 
 ## Documentation & Links
 
+- **[Live Interactive Playground](https://joinblue.github.io/NetArk/)** — Try the unmodified real Dashboard, PreToolUse Guardrail Arena, and local Code & Context Auditor directly in your browser (100% client-side WASM, zero install).
 - **[Quickstart & Multi-Host Setup](docs/QUICKSTART.md)** — `uv` / `uvx` setup, `--target` modes, non-destructive merging, and uninstall.
 - **[Universal Hook CLI Contract](docs/HOOK_CONTRACT.md)** — 5 lifecycle hooks, JSON stdin contract, and `agy` / `claude` / `pi` dialects.
 - **[Security Guardrails & Remediation Reference](docs/SECURITY_GUARDRAILS.md)** — Immutable core rules, `enterprise-policy.json` schema, and guard code guide.

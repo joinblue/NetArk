@@ -3,12 +3,13 @@
 **零外部依賴的確定性 AI 寫碼治理引擎與 Git 可攜式 Markdown 記憶 MCP。**
 
 [![CI](https://github.com/joinblue/NetArk/actions/workflows/ci.yml/badge.svg)](https://github.com/joinblue/NetArk/actions/workflows/ci.yml)
+[![Live Playground](https://img.shields.io/badge/Live%20Playground-Try%20in%20Browser%20(WASM)-10b981.svg)](https://joinblue.github.io/NetArk/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Dependencies: 0](https://img.shields.io/badge/dependencies-0%20(pure%20stdlib)-brightgreen.svg)](pyproject.toml)
 [![MCP Tools: 3](https://img.shields.io/badge/MCP%20schema-3%20tools%20%3C600%20tokens-0ea5e9.svg)](docs/QUICKSTART.md)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-yellow.svg)](LICENSE)
 
-[English](README.md) | **繁體中文**
+[English](README.md) | **繁體中文** | [🚀 線上互動靶場 (Live Playground)](https://joinblue.github.io/NetArk/)
 
 NetArk 為 AI 寫碼助手（Claude Code、Google Antigravity、Pi Agent 與自訂 MCP 宿主）提供**毫秒級寫前 AST／密鑰攔截護欄**與 **Git 原生可攜式記憶圖譜**，以純 Python 標準庫 CLI（`netark-mcp`）封裝交付，不在目標業務專案留下任何 `.py` 執行期腳本。
 
@@ -141,6 +142,8 @@ flowchart LR
 netark-mcp dashboard --cwd . --port 8765
 ```
 
+> **免安裝立即試玩：** 前往 **[線上互動靶場 (Live Playground)](https://joinblue.github.io/NetArk/)**，直接在瀏覽器中體驗零刪改真實控管中心、PreToolUse 防護試煉場與本機腳本審計器（100% 瀏覽器端 Pyodide WASM 運行，支援繁中／EN 切換）。
+
 ---
 
 ## 3 大高內聚 MCP 工具
@@ -166,6 +169,7 @@ netark-mcp dashboard --cwd . --port 8765
 
 ## 完整文件索引
 
+- **[線上互動靶場 (Live Interactive Playground)](https://joinblue.github.io/NetArk/)** — 免安裝直接在瀏覽器體驗真實控管中心、PreToolUse 防護試煉場與本機程式碼／文件審計器（100% 瀏覽器端 WASM，支援繁中／EN）。
 - **[快速入門與多宿主設定指南](docs/QUICKSTART.md)** — `uv` / `uvx` 安裝、`--target` 模式切換、非破壞性合併保證與卸載指令。
 - **[通用 Hook CLI 契約](docs/HOOK_CONTRACT.md)** — 5 大生命週期事件、JSON stdin 欄位與 `agy` / `claude` / `pi` 三方言規範。
 - **[安全護欄與阻斷碼處置手冊](docs/SECURITY_GUARDRAILS.md)** — 核心憲法不可關層 vs `enterprise-policy.json` 客製欄位與完整錯誤碼對照。
