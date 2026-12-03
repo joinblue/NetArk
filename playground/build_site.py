@@ -27,11 +27,12 @@ MAX_WORKSPACE_FILE_BYTES = 512 * 1024
 
 DASHBOARD_STATIC_ASSETS = ("styles.css", "app.js", "graph_canvas.js")
 DASHBOARD_ALL_FRONTEND = ("app.js", "graph_canvas.js", "index.html", "styles.css")
-PLAYGROUND_SHELL_FILES = ("index.html", "styles.css", "i18n_presets.js", "workspace_loaders.js", "app.js", "dashboard_bridge_shim.js", "wasm_bridge.py")
+PLAYGROUND_SHELL_FILES = ("index.html", "styles.css", "i18n_presets.js", "workspace_loaders.js", "report_helpers.js", "app.js", "dashboard_bridge_shim.js", "wasm_bridge.py")
 CACHE_BUSTED_SHELL_ASSETS = (
     ('href="./styles.css"', "styles.css", 'href="./styles.css?v={h}"'),
     ('src="./i18n_presets.js"', "i18n_presets.js", 'src="./i18n_presets.js?v={h}"'),
     ('src="./workspace_loaders.js"', "workspace_loaders.js", 'src="./workspace_loaders.js?v={h}"'),
+    ('src="./report_helpers.js"', "report_helpers.js", 'src="./report_helpers.js?v={h}"'),
     ('src="./app.js"', "app.js", 'src="./app.js?v={h}"'),
 )
 ENGINE_EXTRA_FILES = ("dashboard/backend/graph_scanner.py", "scripts/auto_update_map.py", "scripts/sync_doc_metadata.py")
@@ -154,6 +155,9 @@ def _collect_engine_files(repo_root: Path) -> Dict[str, str]:
         if (text := _read_utf8_capped(src)) is None:
             raise ValueError(f"Engine file unreadable or exceeds cap: {src}")
         engine_files[rel] = text
+    audit_helper = repo_root / "playground" / "audit_helpers.py"
+    if audit_helper.is_file() and (helper_text := _read_utf8_capped(audit_helper)) is not None:
+        engine_files["playground/audit_helpers.py"] = helper_text
     for init_key in SYNTHETIC_INIT_KEYS:
         engine_files.setdefault(init_key, "")
     return dict(sorted(engine_files.items()))

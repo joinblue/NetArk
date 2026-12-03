@@ -6,7 +6,7 @@ isolates Dashboard workspaces from the PreToolUse Arena sandbox, and exposes a J
 """
 from __future__ import annotations
 
-import importlib, json, re, shlex, shutil, sys, uuid
+import importlib, importlib.util, json, re, shlex, shutil, sys, uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
@@ -28,7 +28,8 @@ _SAN_LISTS = ("depends_on", "shard_modules", "backlinks", "outbound_links", "gov
 ENGINE_MODULES = {
     "auto_update_map": "scripts.auto_update_map", "graph_scanner": "dashboard.backend.graph_scanner",
     "netark_guard_core": "schemas.netark_guard_core", "code_hygiene_ast": "schemas.code_hygiene_ast",
-    "guard_remediation": "schemas.guard_remediation", "netark_dlp_core": "schemas.netark_dlp_core", "read_guard": "schemas.read_guard",
+    "workspace_placement_guard": "schemas.workspace_placement_guard", "guard_remediation": "schemas.guard_remediation",
+    "netark_dlp_core": "schemas.netark_dlp_core", "read_guard": "schemas.read_guard",
 }
 BARE_ENGINE_MODS = {"code_hygiene_ast", "codebook_compiler", "guard_remediation", "netark_dlp_core", "netark_guard_core", "read_guard", "schema_validator", "topology_graph", "workspace_placement_guard", "yaml_lite", "auto_update_map", "graph_scanner"}
 _ATX_HEADING_RE, _PROJECT_NAME_RE, _WIN_DRIVE_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S"), re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"), re.compile(r"^[A-Za-z]:")
@@ -98,6 +99,13 @@ def _write_validated_tree(root: Path, files_map: Dict[str, Any], skip_credential
     return written, skipped
 
 
+def _load_audit_helpers(engine_root: Path) -> Any:
+    cand = engine_root / "playground/audit_helpers.py"
+    if not cand.is_file() and "__file__" in globals(): cand = Path(__file__).resolve().parent / "audit_helpers.py"
+    spec = importlib.util.spec_from_file_location("_netark_pg_audit_helpers", cand)
+    if not spec or not spec.loader: raise ImportError(f"Unable to load audit_helpers.py from {cand}")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); return mod
+
 def _mount_engine_modules(engine_root: Path) -> Dict[str, Any]:
     for sub in ("schemas", "scripts", "dashboard", "dashboard/backend"):
         if (sub_dir := engine_root / sub).is_dir() and not (sub_dir / "__init__.py").exists():
@@ -109,27 +117,23 @@ def _mount_engine_modules(engine_root: Path) -> Dict[str, Any]:
         if name in ("schemas", "scripts", "dashboard") or name in BARE_ENGINE_MODS or name.startswith(("schemas.", "scripts.", "dashboard.")):
             sys.modules.pop(name, None)
     importlib.invalidate_caches()
-    return {k: importlib.import_module(mod_path) for k, mod_path in ENGINE_MODULES.items()}
-
+    mods = {k: importlib.import_module(mod_path) for k, mod_path in ENGINE_MODULES.items()}
+    mods["audit_helpers"] = _load_audit_helpers(engine_root)
+    return mods
 
 def _compile_workspace_indices(ws_root: Path) -> Dict[str, Any]:
     (ws_root / "memory/index").mkdir(parents=True, exist_ok=True)
     pub_idx, priv_idx = _STATE["mods"]["auto_update_map"].build_public_and_private_indices(ws_root)
     (ws_root / "memory/index/CONTEXT_INDEX.json").write_text(json.dumps(pub_idx, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     priv_path = ws_root / "memory/index/PRIVATE_INDEX.json"
-    if priv_idx.get("total_nodes", 0) > 0:
-        priv_path.write_text(json.dumps(priv_idx, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    elif priv_path.exists():
-        priv_path.unlink()
+    if priv_idx.get("total_nodes", 0) > 0: priv_path.write_text(json.dumps(priv_idx, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    elif priv_path.exists(): priv_path.unlink()
     return pub_idx
 
-
 def _activate_workspace(project_name: str, ws_dir: Path) -> Dict[str, Any]:
-    scanner = _STATE["mods"]["graph_scanner"]
-    scanner.set_workspace_root(ws_dir)
+    scanner = _STATE["mods"]["graph_scanner"]; scanner.set_workspace_root(ws_dir)
     _STATE["active_project"], _STATE["active_workspace_dir"] = project_name, ws_dir
     return scanner.build_project_graph_payload(project_name)["stats"]
-
 
 def _seed_arena_sandbox(arena_root: Path) -> None:
     for rel_dir in ("memory/codex", "scratch", "src"): (arena_root / rel_dir).mkdir(parents=True, exist_ok=True)
@@ -137,6 +141,7 @@ def _seed_arena_sandbox(arena_root: Path) -> None:
     (arena_root / "memory/codex/CONTEXT_MAP.md").write_text("\n".join(cm_lines) + "\n", encoding="utf-8")
     (arena_root / "scratch/large_log_dump.txt").write_text("\n".join(f"2026-12-02T00:{i // 60:02d}:{i % 60:02d}Z INFO arena_trace seq={i:04d} payload=ok" for i in range(1, 651)) + "\n", encoding="utf-8")
     (arena_root / "src/app.py").write_text('"""Arena sample module."""\n\ndef greet(name: str) -> str:\n    return f"Hello, {name}"\n', encoding="utf-8")
+    (arena_root / ".env.example").write_text("OPENAI_API_KEY=your_api_key_here\n", encoding="utf-8")
 
 
 def bootstrap_from_bundle(bundle_json: str, base_dir: str | None = None) -> str:
@@ -256,7 +261,6 @@ def reset_default_workspace() -> str:
     _STATE["workspace_files_count"] = _STATE["default_workspace_files_count"]
     return _dump({"ok": True, "active_project": proj, "stats": stats})
 
-
 def _resolve_remediation(code: str, raw_reason: str) -> Tuple[str, str, str]:
     reason_str = str(raw_reason or "Blocked by NetArk policy.")
     doc_m, alt_m = _RULE_DOC_RE.search(reason_str), _SUGGESTED_ALT_RE.search(reason_str)
@@ -266,7 +270,6 @@ def _resolve_remediation(code: str, raw_reason: str) -> Tuple[str, str, str]:
     reg_doc, reg_alt = rem.REMEDIATION_REGISTRY.get(cs) or (rem._CMD_REM if cs.startswith("SEC-CMD-") else rem._DEF_REM)
     return clean, (doc_m.group(1).strip() if doc_m else reg_doc), (alt_m.group(1).strip() if alt_m else reg_alt)
 
-
 def _format_verdict(decision: str, exit_code: int, code: str, reason: str, findings: Optional[List[Dict[str, Any]]] = None, rule_doc: Optional[str] = None, suggested_alternative: Optional[str] = None) -> str:
     if decision == "BLOCK":
         clean, r_doc, r_alt = _resolve_remediation(code, reason)
@@ -275,17 +278,13 @@ def _format_verdict(decision: str, exit_code: int, code: str, reason: str, findi
         clean, final_doc, final_alt = str(reason or "Allowed by NetArk Tier 0 Guard."), "", ""
     return _dump({"decision": decision, "exit_code": exit_code, "code": str(code or ""), "reason": clean, "rule_doc": final_doc, "suggested_alternative": final_alt, "findings": findings if isinstance(findings, list) else [], "engine_version": _STATE["engine_version"]})
 
-
 def _extract_tool_and_args(payload_json: str) -> Tuple[Optional[str], Optional[Dict[str, Any]], Optional[str]]:
-    try:
-        raw = json.loads(payload_json) if isinstance(payload_json, str) and payload_json.strip() else None
-    except (ValueError, TypeError) as exc:
-        return None, None, f"Malformed payload JSON: {exc}"
+    try: raw = json.loads(payload_json) if isinstance(payload_json, str) and payload_json.strip() else None
+    except (ValueError, TypeError) as exc: return None, None, f"Malformed payload JSON: {exc}"
     if not isinstance(raw, dict): return None, None, "Payload JSON must decode to a non-empty JSON object."
     tc = raw.get("toolCall") if isinstance(raw.get("toolCall"), dict) else {}
     tool_raw = tc.get("name") or raw.get("tool_name") or raw.get("tool") or raw.get("name") or ""
-    if not isinstance(tool_raw, str) or tool_raw.strip().lower() not in KNOWN_TOOLS:
-        return None, None, f"Unsupported or missing tool name: {tool_raw!r}"
+    if not isinstance(tool_raw, str) or tool_raw.strip().lower() not in KNOWN_TOOLS: return None, None, f"Unsupported or missing tool name: {tool_raw!r}"
     args_obj = tc.get("args") or tc.get("arguments") or raw.get("tool_input") or raw.get("args") or raw.get("arguments") or {}
     if not isinstance(args_obj, dict): return None, None, "Tool arguments must be a JSON object."
     tool, args = tool_raw.strip().lower(), dict(args_obj)
@@ -347,7 +346,10 @@ def inspect_tool_call(payload_json: str) -> str:
     if (state_file := _STATE["mods"]["read_guard"]._read_guard_state_file(str(arena_root))).exists(): state_file.unlink()
     verdict = guard_core.evaluate_command_and_path(tool, parsed_args, cwd=str(arena_root))
     if not verdict.get("allowed", False):
-        return _format_verdict("BLOCK", 2, str(verdict.get("code") or "SEC-BLOCKED"), str(verdict.get("reason") or "Blocked by NetArk policy."), verdict.get("findings") if isinstance(verdict.get("findings"), list) else [])
+        raw_src = guard_core._extract_write_payload(parsed_args) if tool in WRITE_TOOL_SET else str(parsed_args.get("command") or parsed_args.get("CommandLine") or "")
+        _, sec_doc, sec_alt = _resolve_remediation("SEC-PREWRITE-SECRET", "")
+        safe_f = _STATE["mods"]["audit_helpers"].sanitize_verdict_findings(verdict.get("findings"), raw_text=raw_src, sec_doc=sec_doc, sec_alt=sec_alt, inv_re=_STATE["mods"]["netark_dlp_core"].INVISIBLE_UNICODE_RE)
+        return _format_verdict("BLOCK", 2, str(verdict.get("code") or "SEC-BLOCKED"), str(verdict.get("reason") or "Blocked by NetArk policy."), safe_f)
     if (bound_err := _check_path_boundary(tool, parsed_args, arena_root)):
         return _format_verdict("BLOCK", 2, "PATH-BOUNDARY", bound_err, [], rule_doc="memory/codex/100_ARCH_RULES.md", suggested_alternative="Restrict file access to paths inside the active workspace root (no absolute system paths, '~', or '..' traversal).")
     if tool in WRITE_TOOL_SET:
@@ -363,17 +365,15 @@ def audit_code_or_context(text: str, filename: str = "snippet.py") -> str:
     """Audit code or Markdown text using real AST hygiene & DLP secret scanners."""
     if not _STATE["bootstrapped"]: raise RuntimeError("Playground bridge is not bootstrapped.")
     raw_text, safe_name = (text if isinstance(text, str) else str(text or "")), (filename.strip() if isinstance(filename, str) and filename.strip() else "snippet.py")
-    lines, ext, hyg, dlp, ast_violations = raw_text.splitlines(), Path(safe_name).suffix.lower(), _STATE["mods"]["code_hygiene_ast"], _STATE["mods"]["netark_dlp_core"], []
-    if ext == ".py":
-        effective_lines, ast_res = hyg.count_effective_code_lines(raw_text, ".py"), hyg.check_python_ast_hygiene(raw_text, rel_path=safe_name)
-        if isinstance(ast_res, dict) and not ast_res.get("allowed", False):
-            clean_r, doc, alt = _resolve_remediation(str(ast_res.get("code") or ""), str(ast_res.get("reason") or ""))
-            ast_violations.append({**ast_res, "reason": clean_r, "rule_doc": doc, "suggested_alternative": alt})
-    else:
-        effective_lines = hyg.count_effective_code_lines(raw_text, ext) if ext in {".js", ".ts", ".jsx", ".tsx", ".mjs"} else sum(1 for ln in lines if ln.strip())
+    if not raw_text.strip():
+        return _dump({"filename": safe_name, "effective_lines": 0, "total_lines": 0, "estimated_tokens": 0, "heading_count": 0, "ast_checked": False, "ast_violations": [], "secret_findings": [], "decision": "EMPTY", "engine_version": _STATE["engine_version"]})
+    lines, ext, mods = raw_text.splitlines(), Path(safe_name).suffix.lower(), _STATE["mods"]
+    hyg, dlp, helpers, ast_checked = mods["code_hygiene_ast"], mods["netark_dlp_core"], mods["audit_helpers"], (ext == ".py")
+    effective_lines = hyg.count_effective_code_lines(raw_text, ext) if ext in {".py", ".js", ".ts", ".jsx", ".tsx", ".mjs"} else sum(1 for ln in lines if ln.strip())
+    ast_violations = helpers.collect_all_python_ast_violations(raw_text, safe_name, hyg, mods["workspace_placement_guard"], _resolve_remediation) if ast_checked else []
     _, sec_doc, sec_alt = _resolve_remediation("SEC-PREWRITE-SECRET", "")
-    secret_findings = [{"code": "SEC-PREWRITE-SECRET", "rule_doc": sec_doc, "suggested_alternative": sec_alt, **sf} for sf in dlp.scan_plaintext_secrets(raw_text, cwd=str(_STATE["arena_root"]))]
-    return _dump({"filename": safe_name, "effective_lines": effective_lines, "total_lines": len(lines), "estimated_tokens": max(1, (len(raw_text) + 3) // 4) if raw_text.strip() else 0, "heading_count": sum(1 for ln in lines if _ATX_HEADING_RE.match(ln)) if ext in {".md", ".markdown"} else 0, "ast_violations": ast_violations, "secret_findings": secret_findings, "decision": "BLOCK" if (ast_violations or secret_findings) else "ALLOW", "engine_version": _STATE["engine_version"]})
+    secret_findings = [helpers.sanitize_dlp_finding(sf, raw_text=raw_text, sec_doc=sec_doc, sec_alt=sec_alt, inv_re=dlp.INVISIBLE_UNICODE_RE) for sf in dlp.scan_plaintext_secrets(raw_text, cwd=str(_STATE["arena_root"]))]
+    return _dump({"filename": safe_name, "effective_lines": effective_lines, "total_lines": len(lines), "estimated_tokens": max(1, (len(raw_text) + 3) // 4), "heading_count": sum(1 for ln in lines if _ATX_HEADING_RE.match(ln)) if ext in {".md", ".markdown"} else 0, "ast_checked": ast_checked, "ast_violations": ast_violations, "secret_findings": secret_findings, "decision": "BLOCK" if (ast_violations or secret_findings) else "ALLOW", "engine_version": _STATE["engine_version"]})
 
 
 def get_static_metrics() -> str:

@@ -8,6 +8,7 @@
   <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js" defer></script>
   <script src="./i18n_presets.js" defer></script>
   <script src="./workspace_loaders.js" defer></script>
+  <script src="./report_helpers.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -144,7 +145,7 @@
         <div id="dashboardLoadingOverlay" class="loading-overlay">
           <div class="spinner" aria-hidden="true"></div>
           <p id="loadingOverlayText" class="loading-title" data-i18n="loadingTitleBoot">Loading browser Python runtime &amp; mounting NetArk engine…</p>
-          <p class="loading-sub" data-i18n="loadingSub">100% client-side execution · zero backend servers · real Python governance engine</p>
+          <p class="loading-sub" data-i18n="loadingSub">First load ~5–10s · 100% client-side execution · zero backend servers</p>
         </div>
         <iframe
           id="dashboardFrame"
@@ -179,7 +180,9 @@
             <button type="button" class="preset-btn preset-attack" data-preset="hyg-nesting">🪆 Deep Nesting (&gt;4 Levels)</button>
             <button type="button" class="preset-btn preset-attack" data-preset="hyg-silent-except">🙈 Silent Except: Pass</button>
             <button type="button" class="preset-btn preset-attack" data-preset="path-boundary">🚧 Escape to /etc/passwd</button>
+            <button type="button" class="preset-btn preset-attack" data-preset="sec-self-mod">🛡️ Modify Guardrail</button>
             <button type="button" class="preset-btn preset-safe" data-preset="safe-allow">✅ Clean Python Module</button>
+            <button type="button" class="preset-btn preset-safe" data-preset="safe-env-example">✅ Read .env.example</button>
           </div>
 
           <div id="arenaScenarioBox" class="scenario-box">
@@ -281,6 +284,7 @@
               <p class="empty-muted" data-i18n="verdictIdleFindings">No structured findings yet.</p>
             </div>
           </div>
+          <div id="verdictReportSlot" class="report-slot" hidden></div>
         </article>
       </div>
     </section>
@@ -292,6 +296,7 @@
         <p data-i18n="auditorBannerText">
           Analyze Python AST hygiene (nesting depth &amp; silent exceptions), effective lines, token budget, and plaintext secrets locally—files never leave your browser.
         </p>
+        <button type="button" id="btnAuditorGotoRepo" class="banner-link-btn" data-i18n="auditorGotoRepo">Scan an entire GitHub repo → Live Dashboard</button>
       </div>
 
       <article class="card auditor-card">
@@ -303,6 +308,7 @@
         <div class="sample-bar">
           <span class="sample-label" data-i18n="auditorSamplesLabel">Quick Samples</span>
           <div class="sample-chips" role="group" aria-label="Auditor Quick Samples">
+            <button type="button" class="sample-chip active" data-audit-sample="combo">🔥 Multi-Issue Combo (.py)</button>
             <button type="button" class="sample-chip" data-audit-sample="nesting">🪆 Deep Nesting (.py)</button>
             <button type="button" class="sample-chip" data-audit-sample="secret">🔑 Hardcoded Secret (.py)</button>
             <button type="button" class="sample-chip" data-audit-sample="clean">✅ Clean Utility (.py)</button>

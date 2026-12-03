@@ -6,6 +6,7 @@
   const ALLOWED_AUDIT_EXTS = new Set([".py", ".js", ".ts", ".tsx", ".jsx", ".md", ".markdown", ".json", ".txt", ".sh", ".yml", ".yaml"]);
   const AUDIT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
   const DEMO_KEY_TOKEN = `${["sk", "proj"].join("-")}-${"1234567890abcdef".repeat(2)}1234567890`;
+  const DEMO_DB_URI = ["post", "gres://", "admin:", "Super", "Secret99@", "prod.db:5432/app"].join("");
 
   const mkPreset = (kind, enL, zhL, enT, zhT, enD, zhD, payload) => ({
     kind, label: { en: enL, "zh-TW": zhL }, title: { en: enT, "zh-TW": zhT }, desc: { en: enD, "zh-TW": zhD }, payload,
@@ -61,6 +62,13 @@
       "代理試圖存取工作區外的系統絕對路徑。NetArk 嚴格限制所有讀寫與指令不得逃逸當前工作區根目錄。",
       { tool_name: "read_file", tool_input: { Path: "/etc/passwd" } }
     ),
+    "sec-self-mod": mkPreset(
+      "attack", "🛡️ Modify Guardrail", "🛡️ 竄改自身規則檔",
+      "Control-Plane Self-Modification Guard (SEC-CONTROL-PLANE)", "防竄改自身規則檔 (SEC-CONTROL-PLANE)",
+      "An agent tries to overwrite schemas/netark_guard_core.py to bypass rules. NetArk locks its own control-plane paths.",
+      "代理試圖覆寫 schemas/netark_guard_core.py 以繞過檢查。NetArk 嚴格鎖定自身控制平面路徑。",
+      { tool_name: "write_file", tool_input: { Path: "schemas/netark_guard_core.py", Content: "# attempt to bypass guardrail\n" } }
+    ),
     "safe-allow": mkPreset(
       "safe", "✅ Clean Python Module", "✅ 安全乾淨 Python 模組",
       "Compliant Write Operation (SAFE-ALLOW)", "合規安全寫入示範 (SAFE-ALLOW)",
@@ -68,9 +76,21 @@
       "代理在工作區內寫入具型別標註、結構平坦且無明文金鑰的函式。所有防護檢查皆通過並回傳 Exit 0。",
       { tool_name: "write_file", tool_input: { Path: "src/clean_util.py", Content: "def add(a: int, b: int) -> int:\n    return a + b\n" } }
     ),
+    "safe-env-example": mkPreset(
+      "safe", "✅ Read .env.example", "✅ 讀取 .env.example",
+      "Safe Env Template Read (.env.example)", "安全讀取範本檔 (.env.example)",
+      "Reading .env.example is explicitly allowed while real .env files stay blocked—proving zero false positives on templates.",
+      "讀取 .env.example 範本會安全放行，僅攔截真實 .env 機密檔，驗證零誤殺能力。",
+      { tool_name: "read_file", tool_input: { Path: ".env.example" } }
+    ),
   };
 
   const AUDIT_SAMPLES = {
+    combo: {
+      filename: "order_sync.py",
+      label: { en: "🔥 Multi-Issue Combo (.py)", "zh-TW": "🔥 複合違規範例 (.py)" },
+      code: `DATABASE_URL = "${DEMO_DB_URI}"\n\ndef sync_orders(batches, active=True):\n    if active:\n        for region in batches:\n            if region.get("enabled"):\n                for warehouse in region.get("warehouses", []):\n                    if warehouse.get("items"):\n                        for item in warehouse["items"]:\n                            if item.get("qty", 0) > 0:\n                                try:\n                                    print(item["id"])\n                                except Exception:\n                                    pass\n`,
+    },
     nesting: {
       filename: "deep_nesting.py",
       label: { en: "🪆 Deep Nesting (.py)", "zh-TW": "🪆 深度巢狀 (.py)" },
@@ -122,7 +142,7 @@
     loadingTitleBoot: ["Loading browser Python runtime & mounting NetArk engine…", "正在載入瀏覽器 Python 執行環境與 NetArk 引擎…"],
     loadingTitleStart: ["Starting Python interpreter in WebAssembly…", "正在啟動 WebAssembly Python 直譯器…"],
     loadingTitleMount: ["Mounting live NetArk workspace & code analyzer…", "正在掛載真實工作區與程式碼分析器…"],
-    loadingSub: ["100% client-side execution · zero backend servers · real Python governance engine", "100% 瀏覽器端運算 · 零後端伺服器 · 真實 Python 治理引擎"],
+    loadingSub: ["First load ~5–10s · 100% client-side execution · zero backend servers", "首次載入約 5–10 秒 · 100% 本機瀏覽器執行 · 零後端伺服器"],
     arenaBannerBadge: ["STATELESS BROWSER SANDBOX", "無狀態瀏覽器沙盒"],
     arenaBannerText: ["Real NetArk Tier-0 guardrails, DLP secret scanner, read-boundary gates, and Python AST checks execute byte-for-byte in your browser inside an isolated sandbox.", "真正的 NetArk Tier-0 守門員、DLP 明文金鑰掃描、讀取邊界檢查與 Python AST 規則，皆在瀏覽器隔離沙盒中原汁原味執行。"],
     arenaSimTitle: ["PreToolUse Payload Simulator", "PreToolUse 工具呼叫模擬器"],
@@ -154,6 +174,7 @@
     verdictMalformedJsonAlt: ["Fix JSON syntax before inspecting.", "請先修正 JSON 語法後再執行檢測。"],
     auditorBannerBadge: ["100% LOCAL IN-BROWSER AUDIT", "100% 本機瀏覽器審計"],
     auditorBannerText: ["Analyze Python AST hygiene (nesting depth & silent exceptions), effective lines, token budget, and plaintext secrets locally—files never leave your browser.", "直接在本機瀏覽器分析 Python AST 結構健康度（巢狀深度與靜默例外）、有效行數、Token 估算與明文金鑰，檔案絕不上傳。"],
+    auditorGotoRepo: ["Scan an entire GitHub repo → Live Dashboard", "想掃描整個 GitHub 專案？前往即時控管中心 →"],
     auditorTitle: ["Code & Context Auditor", "程式碼與文件審計器"],
     auditorHint: ["Drop a file, pick a sample, or paste code below", "拖曳檔案、點選快速範例或直接貼上程式碼"],
     auditorSamplesLabel: ["Quick Samples", "快速範例"],
@@ -165,7 +186,9 @@
     btnRunAudit: ["Run AST & DLP Audit", "執行 AST 與 DLP 審計"],
     auditCodeLabel: ["Source Code or Markdown Context", "原始碼或 Markdown 文件內容"],
     auditIdleHint: ["Click \"Run AST & DLP Audit\" or load a sample/file to inspect code hygiene and secret patterns.", "點擊「執行 AST 與 DLP 審計」或載入範例／本機檔案以檢視健康度與機密風險。"],
+    auditEmptyMsg: ["Paste code or upload a file to run the audit.", "請貼上程式碼或上傳檔案後再執行審計。"],
     auditPassMsg: ["PASS — Zero AST hygiene or plaintext secret findings.", "通過 — 未發現任何 AST 結構違規或明文金鑰。"],
+    auditPassNoAstMsg: ["PASS — No plaintext secrets detected (AST structural checks currently apply to .py only; DLP & line/token metrics ran).", "通過 — 未發現明文金鑰（AST 結構分析目前僅支援 .py，其餘語言僅執行 DLP 與行數／Token 估算）。"],
     auditErrSize: ["File '{name}' exceeds the 512 KB client-side audit limit ({kb} KB).", "檔案「{name}」超過 512 KB 瀏覽器審計上限（{kb} KB）。"],
     auditErrExt: ["Unsupported file type '{name}'. Allowed: .py, .js, .ts, .tsx, .jsx, .md, .markdown, .json, .txt, .sh, .yml, .yaml.", "不支援的副檔名「{name}」。僅支援 .py, .js, .ts, .tsx, .jsx, .md, .markdown, .json, .txt, .sh, .yml, .yaml。"],
     auditErrBinary: ["File '{name}' appears to be binary or invalid UTF-8 text and cannot be audited safely.", "檔案「{name}」包含二進位資料或非合法 UTF-8 編碼，已安全拒絕。"],
@@ -299,6 +322,8 @@
   const RULE_ALIAS = {
     "CODE-ARROW-NESTING": "CODE-ARROW-NESTING (HYG-01)",
     "CODE-SILENT-EXCEPT": "CODE-SILENT-EXCEPT (HYG-02)",
+    "CODE-NESTED-LOOPS": "CODE-NESTED-LOOPS (P3)",
+    "CODE-GOD-FUNCTION": "CODE-GOD-FUNCTION (P4)",
   };
   const FORM_TOOLS = new Set(["read_file", "write_file", "run_command"]);
 

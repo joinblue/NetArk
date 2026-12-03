@@ -6,18 +6,20 @@
     "langToggleEn", "langToggleZh", "runtimeStatusBadge", "runtimeStatusText", "engineVersionBadge", "btnLoadDefault", "localFolderInput", "btnLocalFolder", "githubRepoForm", "githubRepoInput",
     "btnLoadGithub", "workspaceStatus", "workspaceErrorBanner", "workspaceErrorText", "btnDismissError", "zeroMemoryBanner", "dashboardLoadingOverlay", "loadingOverlayText", "dashboardFrame",
     "arenaScenarioTitle", "arenaScenarioDesc", "arenaToolSelect", "arenaTargetLabel", "arenaTargetInput", "arenaLineRangeRow", "arenaStartLine", "arenaEndLine", "arenaContentRow", "arenaContentInput",
-    "arenaPayload", "btnRunInspect", "verdictDecision", "verdictExitCode", "verdictCode", "verdictReason", "verdictRuleDoc", "verdictAlt", "verdictFindings",
-    "auditDropZone", "auditFileInput", "btnAuditUpload", "auditErrorBanner", "auditErrorText", "btnDismissAuditError", "auditFilename", "auditCode", "btnRunAudit", "auditOutput",
+    "arenaPayload", "btnRunInspect", "verdictDecision", "verdictExitCode", "verdictCode", "verdictReason", "verdictRuleDoc", "verdictAlt", "verdictFindings", "verdictReportSlot",
+    "btnAuditorGotoRepo", "auditDropZone", "auditFileInput", "btnAuditUpload", "auditErrorBanner", "auditErrorText", "btnDismissAuditError", "auditFilename", "auditCode", "btnRunAudit", "auditOutput",
     "metricsWorkspaceTag", "packagingIsolatedBadge", "metricsKpiGrid", "provenanceTableBody", "coverageTableBody",
   ];
   const state = {
     lang: "en", ready: false, busyWorkspace: false, runtimeMode: "loading", runtimeKey: "statusBooting",
     activeLabel: "NetArk", activeNotice: "", lastStats: null, bundleMeta: null, pyodide: null, pyFns: null,
-    activePresetKey: "sec-cred", lastVerdict: null, lastAuditResult: null, lastMetrics: null,
+    activePresetKey: "sec-cred", lastVerdict: null, lastVerdictTool: "", lastAuditResult: null, lastMetrics: null,
   };
   const dom = {};
   const loaders = () => window.NetArkWorkspaceLoaders;
   const i18n = () => window.NetArkI18n;
+  const rep = () => window.NetArkReportHelpers;
+  const repoInfo = () => (state.bundleMeta && state.bundleMeta.repo) || {};
   const t = (key, params) => i18n().formatCopy(state.lang, key, params);
   const escapeHtml = (raw) => String(raw == null ? "" : raw).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] || ch));
   const clearElement = (node) => { while (node.firstChild) node.removeChild(node.firstChild); };
@@ -102,8 +104,9 @@
     updateScenarioBox();
   }
 
-  function renderVerdict(verdict) {
+  function renderVerdict(verdict, toolName) {
     state.lastVerdict = verdict;
+    if (toolName !== undefined) state.lastVerdictTool = toolName;
     const fmt = i18n().formatRuleCode;
     const decision = String(verdict.decision || "BLOCK").toUpperCase();
     const isAllow = decision === "ALLOW";
@@ -116,21 +119,26 @@
     dom.verdictAlt.textContent = verdict.suggested_alternative ? String(verdict.suggested_alternative) : "—";
     clearElement(dom.verdictFindings);
     const findings = Array.isArray(verdict.findings) ? verdict.findings : [];
-    if (!findings.length) return dom.verdictFindings.appendChild(el("p", "empty-muted", t(isAllow ? "verdictZeroViolations" : "verdictNoSubFindings")));
-    for (const item of findings) {
-      const text = typeof item === "string" ? item : `${fmt(item.code || item.pattern || item.type || "FINDING")}: ${item.reason || item.message || JSON.stringify(item)}`;
-      dom.verdictFindings.appendChild(el("div", "finding-item", text));
-    }
+    if (!findings.length) dom.verdictFindings.appendChild(el("p", "empty-muted", t(isAllow ? "verdictZeroViolations" : "verdictNoSubFindings")));
+    else for (const item of findings) dom.verdictFindings.appendChild(el("div", "finding-item", rep().formatVerdictFinding(state.lang, item, fmt)));
+    clearElement(dom.verdictReportSlot);
+    const r = repoInfo();
+    rep().appendReportFooter(dom.verdictReportSlot, state.lang, {
+      sourceTab: "Tab 2: PreToolUse Guardrail Arena", version: r.version || verdict.engine_version || "unknown", commit: r.git_commit || "unknown",
+      targetLabel: state.lastVerdictTool || "unknown", decision, exitCode: verdict.exit_code ?? (isAllow ? 0 : 2),
+      summaryCodes: [verdict.code, ...findings.map((f) => f && (f.pattern || f.type || f.code))].filter(Boolean),
+    });
+    dom.verdictReportSlot.hidden = false;
   }
 
   function runArenaInspect() {
     if (!state.ready || !state.pyFns) return;
     const rawText = dom.arenaPayload.value.trim();
-    if (!rawText) return renderVerdict({ decision: "BLOCK", exit_code: 2, code: "BRIDGE-INPUT-ERROR", reason: t("verdictEmptyJson"), suggested_alternative: t("verdictEmptyJsonAlt") });
-    try { JSON.parse(rawText); } catch (parseErr) {
-      return renderVerdict({ decision: "BLOCK", exit_code: 2, code: "BRIDGE-INPUT-ERROR", reason: t("verdictMalformedJson", { msg: parseErr.message }), suggested_alternative: t("verdictMalformedJsonAlt") });
-    }
-    renderVerdict(JSON.parse(state.pyFns.inspectTool(rawText)));
+    if (!rawText) return renderVerdict({ decision: "BLOCK", exit_code: 2, code: "BRIDGE-INPUT-ERROR", reason: t("verdictEmptyJson"), suggested_alternative: t("verdictEmptyJsonAlt") }, "invalid_payload");
+    let parsed;
+    try { parsed = JSON.parse(rawText); } catch (parseErr) { return renderVerdict({ decision: "BLOCK", exit_code: 2, code: "BRIDGE-INPUT-ERROR", reason: t("verdictMalformedJson", { msg: parseErr.message }), suggested_alternative: t("verdictMalformedJsonAlt") }, "invalid_payload"); }
+    const toolName = (parsed && typeof parsed === "object" && (parsed.tool_name || parsed.tool || parsed.name || (parsed.toolCall && parsed.toolCall.name))) || "unknown";
+    renderVerdict(JSON.parse(state.pyFns.inspectTool(rawText)), String(toolName));
   }
 
   function selectPreset(presetKey, autoInspect) {
@@ -148,7 +156,9 @@
     state.lastAuditResult = result;
     const fmt = i18n().formatRuleCode;
     clearElement(dom.auditOutput);
-    const isAllow = String(result.decision).toUpperCase() === "ALLOW";
+    const decision = String(result.decision || "").toUpperCase();
+    if (decision === "EMPTY") return dom.auditOutput.appendChild(el("p", "empty-muted audit-empty-notice", t("auditEmptyMsg")));
+    const isAllow = decision === "ALLOW";
     const summaryRow = el("div", "audit-summary-row");
     summaryRow.append(
       el("span", `decision-badge ${isAllow ? "decision-allow" : "decision-block"}`, result.decision),
@@ -161,27 +171,34 @@
     const astList = Array.isArray(result.ast_violations) ? result.ast_violations : [];
     const secList = Array.isArray(result.secret_findings) ? result.secret_findings : [];
     const wrap = el("div", "findings-list");
-    if (!astList.length && !secList.length) {
-      wrap.appendChild(el("p", "empty-muted", t("auditPassMsg")));
-    } else {
+    if (!astList.length && !secList.length) wrap.appendChild(el("p", "empty-muted", t(result.ast_checked === false ? "auditPassNoAstMsg" : "auditPassMsg")));
+    else {
       for (const v of astList) wrap.appendChild(el("div", "finding-item", `[AST | ${fmt(v.code || "HYG")}] ${v.reason || ""}${v.rule_doc ? ` (RuleDoc: ${v.rule_doc})` : ""}`));
-      for (const s of secList) wrap.appendChild(el("div", "finding-item", `[DLP | ${s.code || "SEC-PREWRITE-SECRET"}] ${s.label || s.pattern_name || s.rule || "Secret detected"}${s.line ? ` at line ${s.line}` : ""}${s.rule_doc ? ` (RuleDoc: ${s.rule_doc})` : ""}`));
+      for (const s of secList) wrap.appendChild(el("div", "finding-item", rep().formatAuditDlpFinding(state.lang, s)));
     }
     dom.auditOutput.appendChild(wrap);
+    const r = repoInfo();
+    rep().appendReportFooter(dom.auditOutput, state.lang, {
+      sourceTab: "Tab 3: Code & Context Auditor", version: r.version || result.engine_version || "unknown", commit: r.git_commit || "unknown",
+      targetLabel: result.filename || "snippet.py", decision,
+      summaryCodes: [...astList.map((v) => v.code), ...secList.map((s) => s.pattern || s.type || s.code)].filter(Boolean),
+    });
   }
 
   const runLiveAudit = () => {
-    if (state.ready && state.pyFns) renderAuditOutput(JSON.parse(state.pyFns.auditText(dom.auditCode.value || "", dom.auditFilename.value.trim() || "snippet.py")));
+    if (!state.ready || !state.pyFns) return;
+    const raw = dom.auditCode.value || "", fname = dom.auditFilename.value.trim() || "snippet.py";
+    renderAuditOutput(raw.trim() ? JSON.parse(state.pyFns.auditText(raw, fname)) : { decision: "EMPTY", filename: fname });
   };
 
-  function selectAuditSample(sampleKey) {
+  function selectAuditSample(sampleKey, autoRun = true) {
     const sample = i18n().AUDIT_SAMPLES[sampleKey];
     if (!sample) return;
     setBannerError(dom.auditErrorBanner, dom.auditErrorText, "");
     dom.auditSampleButtons.forEach((btn) => btn.classList.toggle("active", btn.dataset.auditSample === sampleKey));
     dom.auditFilename.value = sample.filename;
     dom.auditCode.value = sample.code;
-    if (state.ready) runLiveAudit();
+    if (autoRun && state.ready) runLiveAudit();
   }
 
   async function handleAuditFileUpload(file) {
@@ -345,6 +362,7 @@
       try { const parsed = JSON.parse(dom.arenaPayload.value); if (parsed && typeof parsed === "object" && i18n().FORM_TOOLS.has(parsed.tool_name)) populateArenaForm(parsed); } catch (_) { /* keep malformed JSON */ }
     });
     dom.btnRunInspect.addEventListener("click", runArenaInspect);
+    dom.btnAuditorGotoRepo.addEventListener("click", () => { switchTab("dashboard"); dom.githubRepoInput.focus(); });
     dom.auditSampleButtons.forEach((btn) => btn.addEventListener("click", () => selectAuditSample(btn.dataset.auditSample)));
     dom.btnRunAudit.addEventListener("click", runLiveAudit);
     dom.auditFileInput.addEventListener("change", (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; handleAuditFileUpload(f); });
@@ -367,6 +385,7 @@
     setWorkspaceBusy(false);
     bindAllEvents();
     selectPreset("sec-cred", false);
+    selectAuditSample("combo", false);
     applyLanguage(i18n().detectInitialLang(), false);
     bootstrapPlayground();
   }

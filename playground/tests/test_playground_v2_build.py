@@ -273,11 +273,13 @@ def test_build_site_ast_hygiene_and_line_budget() -> None:
     pg_dir = REPO_ROOT / "playground"
     assert "i18n_presets.js" in bs.PLAYGROUND_SHELL_FILES
     assert "workspace_loaders.js" in bs.PLAYGROUND_SHELL_FILES
+    assert "report_helpers.js" in bs.PLAYGROUND_SHELL_FILES
     html = (pg_dir / "index.html").read_text(encoding="utf-8")
     assert "https://github.com/joinblue/NetArk" in html
     assert "hch2022" not in html
     assert html.index("./i18n_presets.js") < html.index("./app.js")
     assert html.index("./workspace_loaders.js") < html.index("./app.js")
+    assert html.index("./report_helpers.js") < html.index("./app.js")
 
     for py_file in sorted(pg_dir.glob("*.py")):
         source = py_file.read_text(encoding="utf-8")
@@ -288,7 +290,7 @@ def test_build_site_ast_hygiene_and_line_budget() -> None:
         js_text = js_file.read_text(encoding="utf-8")
         lines = js_text.splitlines()
         assert len(lines) <= 400, f"{js_file.name} exceeds 400 lines ({len(lines)})"
-        if js_file.name in {"app.js", "i18n_presets.js", "workspace_loaders.js"}:
+        if js_file.name in {"app.js", "i18n_presets.js", "workspace_loaders.js", "report_helpers.js"}:
             assert "innerHTML" not in js_text, f"Forbidden innerHTML found in {js_file.name}"
 
 
