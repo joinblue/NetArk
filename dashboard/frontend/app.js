@@ -117,16 +117,59 @@ function renderSmartRichText(rawText) {
   return s;
 }
 
-function renderHandoverSectionContent(secTitle, content) {
-  if ((secTitle.startsWith("2.") || secTitle.includes("Files")) && content.includes("、")) {
-    const colonIdx = content.indexOf("：");
-    const prefix = colonIdx !== -1 ? content.slice(0, colonIdx + 1) : "";
-    const rest = colonIdx !== -1 ? content.slice(colonIdx + 1) : content;
-    const parts = rest.split(/、|\s+及\s+/).map((x) => x.trim()).filter(Boolean);
-    return `<div style="margin-bottom:6px;color:var(--text-muted);font-size:12px">${renderSmartRichText(prefix)}</div>
-      <div class="handover-file-list">${parts.map((p) => `<div class="handover-file-item">${renderSmartRichText(p)}</div>`).join("")}</div>`;
+function splitHandoverFilesAtDepth0(content) {
+  const text = String(content || "");
+  let depth = 0, inTick = false, colonIdx = -1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "`") { inTick = !inTick; continue; }
+    if (inTick) continue;
+    if (ch === "(" || ch === "（") depth++;
+    else if ((ch === ")" || ch === "）") && depth > 0) depth--;
+    else if (ch === "：" && depth === 0) { colonIdx = i; break; }
   }
-  return `<div class="handover-prose">${content.split("\n").map((line) => `<div style="margin-bottom:4px">${renderSmartRichText(line.replace(/^-\s*/, ""))}</div>`).join("")}</div>`;
+  if (colonIdx === -1) return null;
+  const prefix = text.slice(0, colonIdx + 1).trim().replace(/^-\s*/, "");
+  const rest = text.slice(colonIdx + 1);
+  const parts = [];
+  let start = 0;
+  depth = 0;
+  inTick = false;
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i];
+    if (ch === "`") { inTick = !inTick; continue; }
+    if (inTick) continue;
+    if (ch === "(" || ch === "（") { depth++; continue; }
+    if ((ch === ")" || ch === "）") && depth > 0) { depth--; continue; }
+    if (depth !== 0) continue;
+    if (ch === "、") {
+      const seg = rest.slice(start, i).trim();
+      if (seg) parts.push(seg);
+      start = i + 1;
+    } else if (/\s/.test(ch)) {
+      const m = rest.slice(i).match(/^\s+及\s+/);
+      if (m) {
+        const seg = rest.slice(start, i).trim();
+        if (seg) parts.push(seg);
+        i += m[0].length - 1;
+        start = i + 1;
+      }
+    }
+  }
+  const tail = rest.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts.length >= 2 ? { prefix, parts } : null;
+}
+
+function renderHandoverSectionContent(secTitle, content) {
+  if (secTitle.startsWith("2.") || secTitle.includes("Files")) {
+    const parsed = splitHandoverFilesAtDepth0(content);
+    if (parsed) {
+      const prefixHtml = parsed.prefix ? `<div style="margin-bottom:6px;color:var(--text-muted);font-size:12px">${renderSmartRichText(parsed.prefix)}</div>` : "";
+      return `${prefixHtml}<div class="handover-file-list">${parsed.parts.map((p) => `<div class="handover-file-item">${renderSmartRichText(p)}</div>`).join("")}</div>`;
+    }
+  }
+  return `<div class="handover-prose">${String(content || "").split("\n").map((line) => `<div style="margin-bottom:4px">${renderSmartRichText(line.replace(/^-\s*/, ""))}</div>`).join("")}</div>`;
 }
 
 function openInspectorMobile() {
@@ -430,14 +473,19 @@ function renderHandoverCard(handover, handovers) {
   const active = hasList ? (handovers.find((h) => h.filename === state.selectedHandover) || handovers[0]) : null;
   const sections = active ? (active.sections || {}) : (handover?.sections || {});
   const secEntries = Object.entries(sections);
-  const trackSelect = hasList ? `<select id="handoverTrackSelect" onchange="setHandoverTrack(this.value)" style="background:var(--bg-card);color:var(--text-main);border:1px solid var(--border);border-radius:6px;padding:3px 8px;font-size:12px">${handovers.map((h) => `<option value="${escapeHtml(h.filename)}" ${h.filename === active.filename ? "selected" : ""}>${escapeHtml(h.track_id || h.filename)} (${escapeHtml(h.status || "active")}) — ${escapeHtml(h.filename)}</option>`).join("")}</select>` : "";
+  const trackSelect = hasList ? `<select id="handoverTrackSelect" onchange="setHandoverTrack(this.value)" style="background:var(--bg-card);color:var(--text-main);border:1px solid var(--border);border-radius:6px;padding:3px 8px;font-size:12px;max-width:100%">${handovers.map((h) => `<option value="${escapeHtml(h.filename)}" ${h.filename === active.filename ? "selected" : ""}>${escapeHtml(h.track_id || h.filename)} (${escapeHtml(h.status || "active")}) — ${escapeHtml(h.filename)}</option>`).join("")}</select>` : "";
   const metaLine = active ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center"><span class="badge badge-${active.status === "archived" || active.status === "completed" ? "verified" : "stub_ready"}">${escapeHtml(active.status || "active")}</span><span>軌道: <code>${escapeHtml(active.track_id || "")}</code></span>${active.updated_at ? `<span>更新: ${escapeHtml(active.updated_at)}</span>` : ""}${active.summary ? `<span>· ${escapeHtml(active.summary)}</span>` : ""}</div>` : "";
   const bodyHtml = secEntries.length
     ? `<div class="handover-grid">${secEntries.map(([title, content]) => `<div class="handover-box"><h4>${escapeHtml(HANDOVER_TITLE_MAP[title.trim().charAt(0)] || title)}</h4>${renderHandoverSectionContent(title, content)}</div>`).join("")}</div>`
     : `<div class="handover-prose">${active?.content ? renderFormattedMarkdownBody(active.content) : `<span style="color:var(--text-muted)">（此交接檔無可顯示內容）</span>`}</div>`;
-  const activeName = escapeHtml(active ? active.filename : "HANDOVER.md");
+  const rawName = active ? active.filename : "HANDOVER.md";
+  const activeName = escapeHtml(rawName);
+  const activeNodeKey = active ? (active.node_key || (active.filename === "HANDOVER.md" ? "900.HANDOVER.v1" : "")) : "900.HANDOVER.v1";
+  const inspectBtn = activeNodeKey
+    ? `<button type="button" class="chip chip-jump" data-node-key="${escapeHtml(activeNodeKey)}" onclick="inspectNode(this.dataset.nodeKey, true)">📖 檢視完整 ${activeName}</button>`
+    : "";
   return `<div class="section-card">
-    <h3><span>🔄 當前對話交接快照 (<code>${activeName}</code> — 點擊任意膠囊直接於右側預覽檔案)</span><div style="display:flex;align-items:center;gap:8px">${trackSelect}<button class="chip chip-jump" onclick="inspectNode('900.HANDOVER.v1', true)">📖 檢視完整 HANDOVER.md</button></div></h3>
+    <h3><span>🔄 當前對話交接快照 (<code>${activeName}</code> — 點擊任意膠囊直接於右側預覽檔案)</span><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%">${trackSelect}${inspectBtn}</div></h3>
     ${metaLine}${bodyHtml}
   </div>`;
 }

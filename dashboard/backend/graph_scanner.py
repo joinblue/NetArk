@@ -121,10 +121,11 @@ def _parse_sections_from_body(body: str) -> Dict[str, str]:
     sections, current_title, buf = {}, "Overview", []
     for line in body.splitlines():
         if line.startswith("## "):
-            if buf: sections[current_title] = "\n".join(buf).strip()
+            if (text := "\n".join(buf).strip()): sections[current_title] = text
             current_title, buf = line[3:].strip(), []
+        elif current_title == "Overview" and (line.lstrip().startswith("# ") or (not buf and not line.strip())): continue
         else: buf.append(line)
-    if buf: sections[current_title] = "\n".join(buf).strip()
+    if (text := "\n".join(buf).strip()): sections[current_title] = text
     return sections
 
 
@@ -148,7 +149,7 @@ def _scan_handovers(episodic_dir: Path) -> List[Dict[str, Any]]:
         if not summary and body:
             summary = next((ln.strip().lstrip("#- ") for ln in body.splitlines() if ln.strip()), "")[:120]
         items.append({
-            "filename": fpath.name, "track_id": _parse_fm_scalar(fm_raw, "track_id") or default_track,
+            "filename": fpath.name, "node_key": _parse_fm_scalar(fm_raw, "node_key"), "track_id": _parse_fm_scalar(fm_raw, "track_id") or default_track,
             "status": status, "updated_at": _parse_fm_scalar(fm_raw, "updated_at"), "summary": summary,
             "content": body, "sections": _parse_sections_from_body(body) if body else {},
         })
