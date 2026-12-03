@@ -105,6 +105,39 @@ class TestMCPToolsAndAnnotations(unittest.TestCase):
         self.assertIn("--target pi", docs_hc)
         self.assertIn("--target pi", (ROOT / "docs" / "QUICKSTART.md").read_text(encoding="utf-8"))
 
+    def test_cross_dir_seq_preflight_dup_and_index_rollback(self) -> None:
+        from schemas import mcp_tools_core as mtc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(run_closed_mcp_init(tmp, target="memory", lang="en")["status"], "ok")
+            for dom in ("500", "700"):
+                sp = handle_mcp_tool_call("netark_record", {"intent": "spec", "mode": "write", "domain_code": dom, "slug": f"CORE_{dom}", "title": f"Core {dom}", "body": "- [FACT] Spec.\n- [FACT] Negative rollback case.\n"}, tmp)
+                self.assertTrue(sp["ok"] and sp["target_path"].startswith(f"memory/specs/{dom}_01_"), sp)
+                aud = handle_mcp_tool_call("netark_record", {"intent": "audit", "mode": "write", "domain_code": dom, "slug": f"AUD_{dom}", "title": f"Audit {dom}", "body": "- [FACT] Cross-dir audit.\n"}, tmp)
+                self.assertTrue(aud["ok"] and aud["target_path"].startswith(f"memory/audits/{dom}_02_"), aud)
+
+            forced = root / "memory" / "audits" / "500_01_FORCED_DUP.md"
+            forced.write_text('---\nnode_id: "MEM-2026-9999"\n---\n', encoding="utf-8")
+            dup_pre = handle_mcp_tool_call("netark_record", {"intent": "audit", "mode": "preflight", "domain_code": "500", "target_path": "memory/audits/500_01_FORCED_DUP.md", "title": "Dup", "body": "- [FACT] Dup.\n"}, tmp)
+            self.assertFalse(dup_pre["ok"], dup_pre)
+            self.assertTrue(any("[CODEBOOK-DUP-CODE]" in e for e in dup_pre.get("errors", [])), dup_pre)
+            forced.unlink()
+
+            pre_rb = handle_mcp_tool_call("netark_record", {"intent": "audit", "mode": "preflight", "domain_code": "600", "slug": "RB_TEST", "title": "RB", "body": "- [FACT] Rollback test.\n"}, tmp)
+            self.assertTrue(pre_rb["ok"], pre_rb)
+            orig_compile = mtc.compile_and_write_indices
+            try:
+                mtc.compile_and_write_indices = lambda _r: (_ for _ in ()).throw(ValueError("[CODEBOOK-DUP-CODE] Simulated"))
+                rb_res = handle_mcp_tool_call("netark_record", {"mode": "write", "preflight_token": pre_rb["preflight_token"]}, tmp)
+            finally:
+                mtc.compile_and_write_indices = orig_compile
+            self.assertFalse(rb_res["ok"], rb_res)
+            self.assertFalse((root / pre_rb["target_path"]).exists())
+            retry = handle_mcp_tool_call("netark_record", {"mode": "write", "preflight_token": pre_rb["preflight_token"]}, tmp)
+            self.assertTrue(retry["ok"] and (root / retry["target_path"]).is_file(), retry)
+            self.assertTrue(handle_mcp_tool_call("netark_guard", {"action": "oracle"}, tmp)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

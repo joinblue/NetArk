@@ -59,22 +59,24 @@ def compile_and_write_indices(root: Path) -> Dict[str, Any]:
     sync_auto_ledger(root)
     index, private_index = build_public_and_private_indices(root)
     verify_no_plaintext_secrets_before_index_write(root, index)
+    has_priv = private_index.get("total_nodes", 0) > 0
+    pub_map, priv_map_text = render_context_map(root, index), (render_private_context_map(root, private_index) if has_priv else "")
     _atomic_write_text(root / "memory" / "index" / "CONTEXT_INDEX.json", json.dumps(index, ensure_ascii=False, indent=2) + "\n")
     priv_idx, priv_map = root / "memory" / "index" / "PRIVATE_INDEX.json", root / "memory" / "private" / "CONTEXT_MAP.md"
-    if private_index.get("total_nodes", 0) > 0:
+    if has_priv:
         _atomic_write_text(priv_idx, json.dumps(private_index, ensure_ascii=False, indent=2) + "\n")
-        _atomic_write_text(priv_map, render_private_context_map(root, private_index))
+        _atomic_write_text(priv_map, priv_map_text)
     else:
         for p in (priv_idx, priv_map): p.unlink(missing_ok=True)
-    _atomic_write_text(root / "memory" / "codex" / "CONTEXT_MAP.md", render_context_map(root, index))
+    _atomic_write_text(root / "memory" / "codex" / "CONTEXT_MAP.md", pub_map)
     return {"total_nodes": index["total_nodes"], "private_nodes": private_index.get("total_nodes", 0), "map_path": "memory/codex/CONTEXT_MAP.md"}
 
 
-def _snapshot_superseded_files(fm: Dict[str, Any], root: Path) -> Dict[Path, bytes]:
-    sup_refs = (fm.get("topology") or {}).get("supersedes") or []
-    if not sup_refs: return {}
-    id_to_path, key_to_id, _ = load_all_node_paths(root)
+def _snapshot_record_backups(fm: Dict[str, Any], root: Path) -> Dict[Path, bytes]:
     backups: Dict[Path, bytes] = {}
+    if (ledger := root / "memory" / "LEDGER.md").is_file(): backups[ledger] = ledger.read_bytes()
+    if not (sup_refs := (fm.get("topology") or {}).get("supersedes") or []): return backups
+    id_to_path, key_to_id, _ = load_all_node_paths(root)
     for ref in sup_refs:
         tid = ref if ref in id_to_path else key_to_id.get(ref)
         if tid and (p := id_to_path.get(tid)) and p.is_file(): backups[p] = p.read_bytes()
@@ -88,15 +90,19 @@ def _restore_file_bytes(path: Path, data: bytes) -> None:
 
 
 def _write_and_validate_record(target_path: Path, existed: bool, rendered: str, fm: Dict[str, Any], root: Path) -> List[str]:
-    orig_bytes, sup_backups = (target_path.read_bytes() if existed else None), _snapshot_superseded_files(fm, root)
-    _atomic_write_text(target_path, rendered)
-    apply_supersedes_transitions(fm, root, today_str=fm["updated_at"])
-    hdr_sch, nod_sch = _load_embedded_schemas()
-    _, val_errs = sv.validate_document(target_path, root, hdr_sch, nod_sch, run_oracle=False)
-    if not val_errs: return []
+    orig_bytes, backups = (target_path.read_bytes() if existed else None), _snapshot_record_backups(fm, root)
+    try:
+        _atomic_write_text(target_path, rendered)
+        apply_supersedes_transitions(fm, root, today_str=fm["updated_at"])
+        hdr_sch, nod_sch = _load_embedded_schemas()
+        _, val_errs = sv.validate_document(target_path, root, hdr_sch, nod_sch, run_oracle=False)
+        if not val_errs:
+            compile_and_write_indices(root)
+            return []
+    except Exception as exc: val_errs = [str(exc)]
     if existed and orig_bytes is not None: _restore_file_bytes(target_path, orig_bytes)
     else: target_path.unlink(missing_ok=True)
-    for sp, sbytes in sup_backups.items(): _restore_file_bytes(sp, sbytes)
+    for bp, bbytes in backups.items(): _restore_file_bytes(bp, bbytes)
     return val_errs
 
 
@@ -104,8 +110,7 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
     eff_args, active_tok, tok_err = prepare_record_args_with_token(args, root)
     if tok_err or eff_args is None: return {"ok": False, "mode": str(args.get("mode") or "write").strip().lower(), "errors": [tok_err or "[PreflightToken] Invalid token."], "prescriptions": ["Run mode='preflight' to mint a valid preflight_token, or pass intent/title/body directly."], "license": lic}
     args, intent = eff_args, str(eff_args.get("intent") or "").strip().lower()
-    if intent not in INTENT_ROUTES:
-        return {"ok": False, "errors": [f"Unknown intent '{intent}'."], "prescriptions": ["Use wiki|note|sop|glossary|blueprint|spec|audit|handover."], "license": lic}
+    if intent not in INTENT_ROUTES: return {"ok": False, "errors": [f"Unknown intent '{intent}'."], "prescriptions": ["Use wiki|note|sop|glossary|blueprint|spec|audit|handover."], "license": lic}
     mode, title, body = str(args.get("mode") or "write").strip().lower(), str(args.get("title") or ""), str(args.get("body") or "")
     target_path_arg = str(args.get("target_path") or "")
     rel_path, dom, art_type, node_slug = _resolve_record_target(intent, title, str(args.get("slug") or ""), str(args.get("domain_code") or ""), root, target_path=target_path_arg)
@@ -114,7 +119,7 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
     norm_scope, scope_err = normalize_scope_profile(args.get("scope_profile"))
     eff_dom, eff_art, eff_aff, eff_stub, eff_pb, eff_shards, eff_sups, eff_scope = _merge_existing_record_args(args, dom, art_type, norm_scope, existing_fm)
     resolved_topic = normalize_topic_tag(raw_topic, existing_topics, default_topic="Episodic" if eff_art == "digest" else "General")
-    counts, prose_lc, budget, errors, prescriptions = _validate_record_inputs(intent, mode, title, body, rel_path, eff_dom, eff_art, eff_aff, root, eff_stub, scope_err, eff_sups, eff_shards, eff_pb, eff_scope, target_path=target_path_arg)
+    counts, prose_lc, budget, errors, prescriptions = _validate_record_inputs(intent, mode, title, body, rel_path, eff_dom, eff_art, eff_aff, root, eff_stub, scope_err, eff_sups, eff_shards, eff_pb, eff_scope, target_path=target_path_arg, eff_status=(str(existing_fm.get("status") or "") if isinstance(existing_fm, dict) else ""))
     body_clean, existing_nid = _prepare_record_body(title, body), (str(existing_fm.get("node_id") or "") if isinstance(existing_fm, dict) else "")
     is_ho = rel_path.startswith("memory/episodic/HANDOVER") and rel_path.endswith(".md")
     if not errors and is_ho:
@@ -135,17 +140,14 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
     node_id = existing_nid or allocate_next_node_id(root / "memory")
     fm = _build_record_frontmatter(node_id, art_type, dom, node_slug, title, rel_path, sv.compute_body_checksum(body_clean), counts, body_clean, args.get("relates_to"), args.get("affected_paths"), root, args.get("stub_paths"), resolved_topic, bool(raw_topic), args.get("parent_blueprint"), args.get("shard_modules"), args.get("supersedes"), norm_scope, existing_fm=existing_fm)
     rendered = _dump_yaml_frontmatter(fm) + ("" if is_ho else "\n") + body_clean
-    if (val_errs := _write_and_validate_record(root / rel_path, existed, rendered, fm, root)):
-        return {"ok": False, "mode": "write", "target_path": rel_path, "errors": val_errs, "prescriptions": ["Fix validation errors and retry."], "license": lic}
-    compile_and_write_indices(root)
+    if (val_errs := _write_and_validate_record(root / rel_path, existed, rendered, fm, root)): return {"ok": False, "mode": "write", "target_path": rel_path, "errors": val_errs, "prescriptions": ["Fix validation errors and retry."], "license": lic}
     if active_tok: consume_preflight_token(active_tok, root)
     return {"ok": True, "mode": "write", "node_id": node_id, "node_key": fm["context_index"]["node_key"], "target_path": rel_path, "status": fm["status"], "topic": resolved_topic, "epistemic_profile": counts, "license": lic}
 
 
 def _guard_oracle_check(root: Path, lic: Dict[str, Any]) -> Dict[str, Any]:
     hdr_sch, nod_sch = _load_embedded_schemas()
-    mem_dir = root / "memory"
-    md_files = sorted(p for p in mem_dir.rglob("*.md") if p.name != "CONTEXT_MAP.md") if mem_dir.exists() else []
+    md_files = sorted(p for p in (root / "memory").rglob("*.md") if p.name != "CONTEXT_MAP.md") if (root / "memory").exists() else []
     all_nodes, passed_cnt, failed, validated = load_all_memory_nodes(root), 0, [], {}
     for md_file in md_files:
         rel = str(md_file.relative_to(root)).replace("\\", "/")

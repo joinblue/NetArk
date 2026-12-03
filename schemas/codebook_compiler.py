@@ -41,6 +41,7 @@ def _select_codebook_scripts(tier: str, ordered_scripts: List[str], governed_set
 def _derive_entry_short_code(entry: Dict[str, Any]) -> str:
     """F1-F4 (700.CODEBOOK_SHORT_CODE_DRIFT): short code is a pure function of the entry's own path/domain (never a sequential counter)."""
     npath = str(entry.get("path") or "").replace("\\", "/")
+    norm_npath = re.sub(r"^(?:\./)+", "", npath).lower()
     fname = Path(npath).name
     dc = str(entry.get("domain_code") or "000")
     nkey = str(entry.get("node_key") or entry.get("node_id") or dc)
@@ -48,16 +49,16 @@ def _derive_entry_short_code(entry: Dict[str, Any]) -> str:
         return dc or "900"
     if fname == "LEDGER.md":
         return "300"
-    if npath.startswith("memory/codex/") and (m := re.match(r"^(\d{3})_(?!\d)", fname)):
+    if norm_npath.startswith("memory/codex/") and (m := re.match(r"^(\d{3})_(?!\d)", fname)):
         return m.group(1)
     if m := re.match(r"^HANDOVER_(\d{2})_.*\.md$", fname):
         return f"{dc}.H{int(m.group(1))}"
-    m_sub = re.match(r"^(\d{3})_(\d{2})_(\d{1,2})_[A-Za-z]", fname)
-    m_std = m_sub or re.match(r"^(\d{3})_(\d{2})_", fname)
+    m_sub = re.match(r"^(\d{3})_(\d{2,})_(\d{1,2})_[A-Za-z]", fname)
+    m_std = m_sub or re.match(r"^(\d{3})_(\d{2,})_", fname)
     if not m_std:
         return nkey
     file_dom, seq = m_std.group(1), int(m_std.group(2))
-    prefix = f"{file_dom}.S{seq}" if (file_dom == "700" and npath.startswith("memory/specs/")) else f"{file_dom}.{seq}"
+    prefix = f"{file_dom}.S{seq}" if (file_dom == "700" and norm_npath.startswith("memory/specs/")) else f"{file_dom}.{seq}"
     return f"{prefix}.{int(m_sub.group(3))}" if m_sub else prefix
 
 
