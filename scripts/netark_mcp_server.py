@@ -24,7 +24,7 @@ from scripts.netark_guard_daemon import (  # noqa: E402
 )
 from scripts.sync_doc_metadata import sync_governed_markdown  # noqa: E402
 
-NETARK_VERSION = "3.2.4"
+NETARK_VERSION = "3.2.5"
 
 MCP_SERVER_INSTRUCTIONS = (
     "NetArk is a Hook-first governance & memory harness: security, AST, RIBC, and handover checks run automatically via `netark-mcp hook`. "
