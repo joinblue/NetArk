@@ -37,6 +37,7 @@ NetArk gives AI coding agents (Claude Code, Google Antigravity, Pi Agent, and cu
 | **Runtime Dependencies** | **`0 External Packages`** | Pure Python 3.10+ standard library; no vector DB, Docker, or Node.js runtime required. |
 | **Pre-Write Hook Latency** | **`~62ms` (`PreToolUse`)** | Deterministic AST nesting, silent-except, secret DLP, and shell inspection before disk writes. |
 | **Turn-1 Context Compression** | **`95.7%` Token Saved** | Compresses multi-node specs & AST edges into a frozen `@D/@M/@C/@G` map (`5.2 KB`). |
+| **Subagent Slim Boot (`v3.2.6+`)** | **`-90.5%` Map Tax** | Subagents receive a compact hygiene-only boot (`~481` tok avg) with zero full-map bloat. |
 
 ---
 
@@ -122,15 +123,18 @@ Stops hardcoded credentials (`SEC-PREWRITE-SECRET`), `.env` / vault reads (`SEC-
 
 *(Also available as an [animated terminal sequence](docs/assets/demo-prewrite-guard.gif), or regenerate locally with [`scripts/render_assets/`](scripts/render_assets/render_assets.py) / [`demo-prewrite-guard.tape`](scripts/render_assets/demo-prewrite-guard.tape).)*
 
-### 2. Turn-1 `@D/@M/@C/@G` Context Compression (`95.7%` Saved)
-Instead of flooding every prompt with raw Markdown specs and source files, `SessionStart` injects a frozen compact directory/node/script/dependency codebook (`5.2 KB`). Prefix caches remain intact while `netark_query` resolves exact 1-hop node summaries and AST neighbors on demand.
+### 2. Turn-1 `@D/@M/@C/@G` Context Compression (`95.7%` Saved) & Cache Hygiene
+Instead of flooding every prompt with raw Markdown specs and source files, `SessionStart` injects a frozen compact directory/node/script/dependency codebook (`5.2 KB`). Prefix caches remain intact while `netark_query` resolves exact 1-hop node summaries, past audit scar tissue (`past_audits`), and AST neighbors on demand.
+
+- **Subagent Slim Boot**: Delegated subagents automatically receive a slim boot payload (`-90.5%` map chars) without duplicate `HANDOVER.md` injection.
+- **0-Token Watermark Lamp & Opt-In Idle Cache Brake**: Long sessions emit a non-intrusive 0-token reminder (`100K+`) if `HANDOVER.md` is stale. Power users who want a first-block / 120s-bypass brake against cold-cache replays can opt in via `NETARK_IDLE_BRAKE=1` (defaults to `15m` idle **AND** `250K` tokens; tunable via `NETARK_IDLE_TTL_SEC` and `NETARK_IDLE_MIN_TOKENS`).
 
 <p align="center">
   <img src="docs/assets/demo-token-compression.png" width="100%" alt="NetArk Turn-1 Token Compression Comparison (-95.7%)">
 </p>
 
 ### 3. Stub-First Governance Lifecycle & Spec ↔ Code Alignment
-Tracks every change from `draft` ➔ `reviewing` ➔ `stub_ready` ➔ `verified` ➔ `archived`. `STUB-FIRST-GATE` and `SPEC-AST-SYNC-GATE` prevent agents from inventing modules without an approved spec or drifting from declared AST symbols.
+Tracks every change from `draft` ➔ `reviewing` ➔ `stub_ready` ➔ `verified` ➔ `archived`. `STUB-FIRST-GATE`, `SPEC-AST-SYNC-GATE`, and `netark_guard(action="oracle")` (`spec_drift_advisory`) prevent agents from inventing modules without an approved spec or silently drifting from declared AST symbols.
 
 <p align="center">
   <img src="docs/assets/demo-dashboard-preview.png" width="100%" alt="NetArk Causal Topology & Governance State Dashboard">

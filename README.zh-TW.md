@@ -37,6 +37,7 @@ NetArk 為 AI 寫碼助手（Claude Code、Google Antigravity、Pi Agent 與自�
 | **外部依賴套件** | **`0 外部依賴`** | 100% Python 3.10+ 標準庫實作；不需向量資料庫、Docker 或 Node.js 執行環境。 |
 | **寫前 Hook 延遲** | **`~62ms` (`PreToolUse`)** | 檔案寫入或命令執行前完成 AST 巢狀深度、靜默例外、憑證 DLP 與落點掃描。 |
 | **Turn-1 上下文壓縮** | **`95.7%` Token 節省** | 開局自動將所有記憶節點、模組與 DAG 邊壓縮為凍結 `@D/@M/@C/@G` 代號圖譜（`5.2 KB`）。 |
+| **子代理輕量啟動 (`v3.2.6+`)** | **`-90.5%` 地圖稅** | 子代理自動切換 Slim Boot（平均 `~481` tok），免重複注入全圖與交接快照。 |
 
 ---
 
@@ -122,15 +123,18 @@ flowchart LR
 
 *（另提供[動態終端流程圖](docs/assets/demo-prewrite-guard.gif)，或使用 [`scripts/render_assets/`](scripts/render_assets/render_assets.py) / [`demo-prewrite-guard.tape`](scripts/render_assets/demo-prewrite-guard.tape) 本機重繪與錄製。）*
 
-### 2. Turn-1 `@D/@M/@C/@G` 壓縮圖譜（省下 `95.7%` Token）
-`SessionStart` 自動注入 `5.2 KB` 的凍結壓縮索引，在維持 Prompt Prefix Cache 穩定的同時免去盲目全文掃描；需要細節時再由 `netark_query` 以 O(1) 展開對應摘要與 1-hop 程式碼 AST／文件依賴鄰居。
+### 2. Turn-1 `@D/@M/@C/@G` 壓縮圖譜（省下 `95.7%` Token）與快取紀律
+`SessionStart` 自動注入 `5.2 KB` 的凍結壓縮索引，在維持 Prompt Prefix Cache 穩定的同時免去盲目全文掃描；需要細節時再由 `netark_query` 以 O(1) 展開對應摘要、歷史稽核疤痕（`past_audits`）與 1-hop 程式碼 AST／文件依賴鄰居。
+
+- **子代理 Slim Boot**：派發的子代理自動改用精簡衛生引導（地圖字元數大降 `90.5%`），不重複塞入完整地圖與 `HANDOVER.md`。
+- **0-Token 水位燈號與選配式放冷剎車（Opt-In）**：長對話於 `100K+` 且 `HANDOVER.md` 尚未更新時提供零干擾單行提示；重度省額度用戶可顯式開啟 `NETARK_IDLE_BRAKE=1` 啟用放冷硬剎車（首攔＋120 秒二次放行，開啟後預設為閒置 ≥ `15m` **AND** 水位 ≥ `250K`，並支援 `NETARK_IDLE_TTL_SEC`／`NETARK_IDLE_MIN_TOKENS` 覆寫）。
 
 <p align="center">
   <img src="docs/assets/demo-token-compression.png" width="100%" alt="NetArk Turn-1 Token 壓縮效果對比 (-95.7%)">
 </p>
 
 ### 3. 五狀態交棒模型與 Spec ↔ Code 雙向對齊
-強制規範從 `draft` ➔ `reviewing` ➔ `stub_ready` ➔ `verified` ➔ `archived` 演進，`STUB-FIRST-GATE` 與 `SPEC-AST-SYNC-GATE` 確保先立規格與空殼再實作程式碼，並避免規格文件與真實 AST 符號脫鉤。
+強制規範從 `draft` ➔ `reviewing` ➔ `stub_ready` ➔ `verified` ➔ `archived` 演進，`STUB-FIRST-GATE`、`SPEC-AST-SYNC-GATE` 與 `netark_guard(action="oracle")`（`spec_drift_advisory`）確保先立規格與空殼再實作程式碼，並避免規格文件與真實 AST 符號脫鉤。
 
 <p align="center">
   <img src="docs/assets/demo-dashboard-preview.png" width="100%" alt="NetArk 因果拓撲與治理狀態儀表板預覽">
