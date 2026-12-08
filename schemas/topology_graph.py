@@ -226,13 +226,51 @@ def _scan_md_outline(md_path: Path) -> Dict[str, Any]:
     return {"total_lines": len(lines), "reading_breakpoint_line": bp, "sections": sections}
 
 
+_ACTIVE_SPEC_STATUSES = {"draft", "reviewing", "stub_ready"}
+
+
+def _resolve_spec_meta(spec: Dict[str, Any], rev: Dict[str, Any]) -> Tuple[str, str, str, str, str, bool]:
+    """Return (code, node_key, path, status, summary_1line, is_audit) for a governing_specs item."""
+    nid, nkey = str(spec.get("node_id") or ""), str(spec.get("node_key") or "")
+    meta = (rev.get(nkey) or rev.get(nid)) if isinstance(rev, dict) else None
+    meta = meta if isinstance(meta, dict) else {}
+    path = re.sub(r"^(?:\./)+", "", str(spec.get("path") or meta.get("path") or "").replace("\\", "/"))
+    eff_key = nkey or str(meta.get("node_key") or nid)
+    code, status = str(spec.get("code") or meta.get("code") or ""), str(spec.get("status") or meta.get("status") or "").strip().lower()
+    summary = str(spec.get("summary_1line") or meta.get("summary_1line") or "").strip()
+    is_audit = path.startswith("memory/audits/") or eff_key.startswith("700.") or str(meta.get("artifact_type") or "").lower() == "audit"
+    if isinstance(rev, dict) and rev and not meta and not status and not is_audit:
+        status = "archived"
+    return code, eff_key, path, status, summary, is_audit
+
+
+def _split_script_governing_specs(raw_specs: Any, rev: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], int]:
+    """Split governing_specs into active_specs, past_audits (scar tissue), and verified_spec_count."""
+    active_specs, past_audits, verified_count = [], [], 0
+    for spec in (raw_specs if isinstance(raw_specs, list) else ()):
+        if not isinstance(spec, dict): continue
+        code, nkey, path, status, summary, is_audit = _resolve_spec_meta(spec, rev)
+        if not (code or nkey or path): continue
+        if is_audit:
+            if (item := {k: v for k, v in (("code", code), ("node_key", nkey), ("path", path), ("summary_1line", summary)) if v}): past_audits.append(item)
+        elif status in ("archived", "deprecated"):
+            continue
+        elif path.startswith("memory/codex/") or status in _ACTIVE_SPEC_STATUSES:
+            active_specs.append({k: v for k, v in (("code", code), ("node_key", nkey), ("status", status or "verified"), ("path", path)) if v})
+        else:
+            verified_count += 1
+    return active_specs, past_audits, verified_count
+
+
 def _expand_entry_result(query: str, entry: Dict[str, Any], rev: Dict[str, Any], intel_map: Dict[str, Any], project_root: Optional[Path] = None) -> Dict[str, Any]:
     kind = entry.get("kind")
     if kind == "script":
-        cinfo = intel_map.get(entry.get("path", ""), {}) if isinstance(intel_map, dict) else {}
+        raw_cinfo = intel_map.get(entry.get("path", "")) if isinstance(intel_map, dict) else None
+        cinfo = raw_cinfo if isinstance(raw_cinfo, dict) else {}
         imports, imported_by = list(cinfo.get("imports") or entry.get("imports") or []), list(cinfo.get("imported_by") or entry.get("imported_by") or [])
-        gov_specs = [{k: g[k] for k in ("code", "node_id", "node_key", "path") if k in g} if isinstance(g, dict) else g for g in (entry.get("governing_specs") or cinfo.get("governing_specs") or [])]
-        return {"found": True, "query": query, **entry, "imports": imports, "imported_by": imported_by, "governing_specs": gov_specs, "neighbors": {"imports": imports, "imported_by": imported_by, "governing_specs": gov_specs}}
+        active_specs, past_audits, verified_cnt = _split_script_governing_specs(entry.get("governing_specs") or cinfo.get("governing_specs") or [], rev)
+        base = {k: v for k, v in entry.items() if k != "governing_specs"}
+        return {"found": True, "query": query, **base, "imports": imports, "imported_by": imported_by, "active_specs": active_specs, "past_audits": past_audits, "verified_spec_count": verified_cnt}
     if kind == "node":
         deps = [{k: t[k] for k in ("code", "node_id", "node_key", "path", "summary_1line") if k in t} if isinstance(t := rev.get(d), dict) else {"ref": d} for d in (entry.get("depends_on") or [])]
         govs = [{k: t[k] for k in ("code", "path", "line_range") if k in t} if isinstance(t := rev.get(g), dict) else {"code": g} for g in (entry.get("governed_scripts") or [])]
@@ -248,7 +286,7 @@ def _expand_entry_result(query: str, entry: Dict[str, Any], rev: Dict[str, Any],
             ]
             children.sort(key=lambda s: str(s.get("path") or ""))
             expanded = [{k: c.get(k, [] if k in ("stub_paths", "depends_on") else "") for k in ("code", "node_id", "node_key", "status", "stub_paths", "summary_1line", "path", "depends_on")} for c in children]
-            res["shard_modules"] = res["expanded_shards"] = expanded
+            res["expanded_shards"] = expanded
         return res
     scripts = [v["code"] for v in rev.values() if isinstance(v, dict) and v.get("kind") == "script" and v.get("dir_code") == entry.get("code")]
     return {"found": True, "query": query, **entry, "neighbors": {"scripts": scripts} if kind == "dir" else {}}
@@ -398,3 +436,50 @@ def collect_changed_memory_files(project_root: Path) -> List[Path]:
         if raw_rel.endswith(".md") and Path(raw_rel).name != "CONTEXT_MAP.md" and (cand := (project_root / raw_rel).resolve()).is_file():
             found.add(cand)
     return sorted(found)
+
+
+def _sanitize_rel_path(raw: Any) -> Optional[str]:
+    if not isinstance(raw, str) or not (s := raw.strip()): return None
+    norm = re.sub(r"^(?:\./)+", "", s.replace("\\", "/"))
+    if not norm or norm == "." or norm.startswith("/") or Path(norm).is_absolute() or re.match(r"^[A-Za-z]:", norm) or ".." in Path(norm).parts:
+        return None
+    return norm
+
+
+def _collect_git_changed_paths(project_root: Path) -> Optional[List[str]]:
+    if not project_root.is_dir(): return None
+    try:
+        proc = subprocess.run(["git", "-c", "core.quotepath=false", "status", "--porcelain", "-uall"], cwd=str(project_root), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError, UnicodeError): return None
+    if proc.returncode != 0: return None
+    return [norm for ln in (proc.stdout or "").splitlines() if len(ln) >= 4 and (norm := _sanitize_rel_path(ln[3:].strip().split(" -> ")[-1].strip().strip('"')))]
+
+
+def _advisory_specs_for_file(info: Dict[str, Any], rev: Dict[str, Any], changed_memory: Set[str]) -> List[str]:
+    items: List[str] = []
+    for spec in (info.get("governing_specs") if isinstance(info.get("governing_specs"), list) else ()):
+        if not isinstance(spec, dict): continue
+        _, nkey, path, status, _, is_audit = _resolve_spec_meta(spec, rev)
+        if is_audit or status in ("archived", "deprecated") or (path and path in changed_memory): continue
+        if not path.startswith("memory/codex/") and status not in _ACTIVE_SPEC_STATUSES: continue
+        label = f"{nkey} ({path})" if (nkey and path) else (nkey or path)
+        if label and label not in items: items.append(label)
+        if len(items) >= 5: break
+    return items
+
+
+def collect_oracle_spec_drift_advisory(project_root: Path, changed_paths: Optional[List[str]] = None) -> Dict[str, List[str]]:
+    """Reconcile changed source files against active specs & core codex rules; auto-silence already-updated specs."""
+    idx = _load_context_index(project_root)
+    if not isinstance(intel_map := idx.get("code_intelligence_map"), dict) or not intel_map: return {}
+    cb = idx.get("codebook_map")
+    rev = cb.get("reverse_lookup") if isinstance(cb, dict) and isinstance(cb.get("reverse_lookup"), dict) else {}
+    raw_changed = _collect_git_changed_paths(project_root) if changed_paths is None else changed_paths
+    if not isinstance(raw_changed, (list, tuple, set)): return {}
+    clean_paths = list(dict.fromkeys(norm for p in raw_changed if (norm := _sanitize_rel_path(p))))
+    changed_memory, advisory = {p for p in clean_paths if p.startswith("memory/")}, {}
+    for rel in clean_paths:
+        if len(advisory) >= 15: break
+        if rel.startswith("memory/") or not isinstance(info := intel_map.get(rel), dict): continue
+        if (items := _advisory_specs_for_file(info, rev, changed_memory)): advisory[rel] = items
+    return advisory

@@ -138,6 +138,56 @@ class TestMCPToolsAndAnnotations(unittest.TestCase):
             self.assertTrue(retry["ok"] and (root / retry["target_path"]).is_file(), retry)
             self.assertTrue(handle_mcp_tool_call("netark_guard", {"action": "oracle"}, tmp)["ok"])
 
+    def test_700_18_oracle_spec_drift_advisory_and_query_scar_tissue(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(run_closed_mcp_init(tmp, target="memory", lang="en")["status"], "ok")
+            src = root / "projects" / "demo" / "src" / "mod.py"
+            src.parent.mkdir(parents=True, exist_ok=True)
+            src.write_text("def hello() -> str:\n    return 'ok'\n", encoding="utf-8")
+
+            sp = handle_mcp_tool_call(
+                "netark_record",
+                {
+                    "intent": "spec",
+                    "mode": "write",
+                    "domain_code": "500",
+                    "slug": "DRIFT_DEMO",
+                    "title": "Drift Demo Spec",
+                    "affected_paths": ["projects/demo/src/mod.py"],
+                    "body": "- [FACT] Implements hello().\n- [FACT] Negative boundary handled.\n",
+                },
+                tmp,
+            )
+            self.assertTrue(sp["ok"], sp)
+            aud = handle_mcp_tool_call(
+                "netark_record",
+                {
+                    "intent": "audit",
+                    "mode": "write",
+                    "domain_code": "700",
+                    "slug": "MOD_SCAR",
+                    "title": "Mod Scar Tissue",
+                    "affected_paths": ["projects/demo/src/mod.py"],
+                    "body": "- [FACT] Guard against empty return.\n",
+                },
+                tmp,
+            )
+            self.assertTrue(aud["ok"], aud)
+
+            # Querying the code path returns concise past_audits (scar tissue) & active_specs from 700_18
+            q_path = handle_mcp_tool_call("netark_query", {"query": "projects/demo/src/mod.py"}, tmp)
+            self.assertTrue(q_path.get("found"), q_path)
+            past_audits = q_path.get("past_audits") or []
+            active_specs = q_path.get("active_specs") or []
+            self.assertTrue(any("700_01_MOD_SCAR.md" in str(a.get("path", "")) for a in past_audits), q_path)
+            self.assertTrue(any("500_01_DRIFT_DEMO.md" in str(s.get("path", "")) for s in active_specs), q_path)
+
+            # Oracle includes non-blocking spec_drift_advisory key and remains ok=True
+            oracle_res = handle_mcp_tool_call("netark_guard", {"action": "oracle"}, tmp)
+            self.assertTrue(oracle_res["ok"], oracle_res)
+            self.assertIsInstance(oracle_res.get("spec_drift_advisory"), dict)
+
 
 if __name__ == "__main__":
     unittest.main()

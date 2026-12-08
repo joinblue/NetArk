@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import builtins, datetime, json, os, re, sys
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
@@ -21,13 +21,13 @@ from schemas.mcp_record_builder import (  # noqa: E402,F401
     _resolve_record_target, _validate_path_list, _validate_record_inputs, collect_spec_negative_warnings,
 )
 from schemas.preflight_cache import consume_preflight_token, mint_preflight_token, prepare_record_args_with_token  # noqa: E402
-from schemas.topology_graph import check_topology_graph, load_all_memory_nodes, parse_markdown_frontmatter, query_codebook_entry  # noqa: E402
+from schemas.topology_graph import check_topology_graph, collect_oracle_spec_drift_advisory, load_all_memory_nodes, parse_markdown_frontmatter, query_codebook_entry  # noqa: E402
 from scripts.auto_update_map import build_public_and_private_indices, verify_no_plaintext_secrets_before_index_write  # noqa: E402
 from scripts.netark_init import CORE_MEMORY_MAP, DEFAULT_ENTERPRISE_POLICY  # noqa: E402
 from scripts.sync_doc_metadata import apply_supersedes_transitions, load_all_node_paths, sync_auto_ledger  # noqa: E402
 
 MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
-    {"name": "netark_query", "description": "Call FIRST before reading files or guessing paths. Resolves abbreviated codebook IDs (e.g. '310.18' -> exact '*_NOTE.md' path; 'C15' -> file path + exact function line_start/line_end), status buckets ('status:reviewing'|'status:draft'|'310:draft'), topics, or 1-hop AST impact. Use returned path & line ranges for sliced reads instead of whole-file reads.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "Code/key/topic/bucket: '310.18' | 'C15' | 'status:reviewing' | 'status:draft' | '310:draft' | '<Topic>'"}, "project_id": {"type": "string"}}, "required": ["query"]}, "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
+    {"name": "netark_query", "description": "Call FIRST before reading files or guessing paths. Resolves abbreviated codebook IDs (e.g. '310.18' -> exact '*_NOTE.md' path; 'C15' -> file path + exact function line_start/line_end), status buckets ('status:reviewing'|'status:draft'|'310:draft'), topics, or 1-hop AST impact. Use returned path & line ranges for sliced reads instead of whole-file reads.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "Code/path/key/topic/bucket: '310.18' | 'C15' | 'schemas/foo.py' | 'status:reviewing' | 'status:draft' | '310:draft' | '<Topic>'"}, "project_id": {"type": "string"}}, "required": ["query"]}, "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
     {"name": "netark_record", "description": "REQUIRED for ALL creating/updating of memory/**/*.md files (NEVER raw-write memory files). Pass optional target_path to update existing files in-place. Run mode='preflight' first (returns preflight_token on pass), then mode='write' with preflight_token (no need to resend body) to persist & auto-refresh CONTEXT_MAP.md.", "inputSchema": {"type": "object", "properties": {"intent": {"enum": ["wiki", "note", "sop", "glossary", "blueprint", "spec", "audit", "handover"]}, "title": {"type": "string"}, "body": {"type": "string"}, "mode": {"enum": ["preflight", "write"]}, "preflight_token": {"type": "string", "description": "Token from passing preflight; commit with mode='write' without resending body"}, "target_path": {"type": "string"}, "domain_code": {}, "slug": {}, "topic": {}, "parent_blueprint": {}, "shard_modules": {}, "stub_paths": {}, "scope_profile": {}, "supersedes": {}, "relates_to": {}, "affected_paths": {}}, "required": []}, "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
     {"name": "netark_guard", "description": "Read-only governance diagnostics (NEVER whole-read CONTEXT_MAP.md past '## 2.'). Use 'handover' BEFORE triaging memory for active tracks/objective; 'oracle' after multi-file/spec edits for full schema+DAG check; 'status' for policy/license/dashboard URL; 'setup' for host hook CLI contract.", "inputSchema": {"type": "object", "properties": {"action": {"enum": ["status", "oracle", "handover", "setup"], "description": "handover=tracks/objective; oracle=schema+DAG; status=policy/dashboard; setup=hook contract"}}, "required": ["action"]}, "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
 ]
@@ -155,7 +155,7 @@ def _guard_oracle_check(root: Path, lic: Dict[str, Any]) -> Dict[str, Any]:
         if fm and "node_id" in fm: validated[fm["node_id"]] = fm
         failed.append({"path": rel, "errors": errs}) if errs else (passed_cnt := passed_cnt + 1)
     topo_errs = check_topology_graph(validated) if validated else []
-    return {"ok": len(failed) == 0 and len(topo_errs) == 0, "action": "oracle", "passed": passed_cnt, "failed": failed, "topology_errors": topo_errs, "license": lic}
+    return {"ok": len(failed) == 0 and len(topo_errs) == 0, "action": "oracle", "passed": passed_cnt, "failed": failed, "topology_errors": topo_errs, "spec_drift_advisory": collect_oracle_spec_drift_advisory(root), "license": lic}
 
 
 def _guard_handover_summary(root: Path, lic: Dict[str, Any]) -> Dict[str, Any]:

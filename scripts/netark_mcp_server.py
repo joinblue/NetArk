@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import argparse, json, os, re, shutil, sys
+import argparse, json, os, shutil, sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -17,14 +17,14 @@ from schemas.mcp_tools_core import (  # noqa: E402
     MCP_TOOLS_SCHEMA, compile_and_write_indices, get_embedded_asset_text, handle_mcp_tool_call,
     resolve_mcp_workspace_root, run_closed_mcp_init,
 )
-from schemas.topology_graph import check_code_to_spec_drift, query_codebook_entry  # noqa: E402
+from schemas.topology_graph import query_codebook_entry  # noqa: E402
 from schemas.yaml_lite import _parse_simple_yaml  # noqa: E402, F401
 from scripts.netark_guard_daemon import (  # noqa: E402
     _parse_stdin_json, _resolve_cwd_and_tool, _run_hook_mode, _run_post_hook_mode, _run_stop_mode,
 )
 from scripts.sync_doc_metadata import sync_governed_markdown  # noqa: E402
 
-NETARK_VERSION = "3.2.5"
+NETARK_VERSION = "3.2.6"
 
 MCP_SERVER_INSTRUCTIONS = (
     "NetArk is a Hook-first governance & memory harness: security, AST, RIBC, and handover checks run automatically via `netark-mcp hook`. "
@@ -147,8 +147,6 @@ def _run_closed_post_hook(host: str, default_cwd: str) -> int:
             print(f"⚠️ PostToolUse index compile warning: {exc}", file=sys.stderr)
         if errs:
             drift_msg = f"⚠️ [PostToolUse Schema Failure | {rel}]\n" + "\n".join(errs)[:1200]
-    elif rel and not rel.startswith("memory/"):
-        drift_msg = check_code_to_spec_drift(root, rel)
     if host == "agy":
         if drift_msg:
             queue_agy_post_alert(cwd, drift_msg)

@@ -12,13 +12,12 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from schemas.codebook_delta import (  # noqa: E402
-    build_codebook_delta,
-    compute_codebook_hash_key,
-    extract_codebook_snapshot,
-    is_compacted_payload,
-    load_agy_state,
-    write_agy_state,
+    _agy_session_keys, _build_slim_subagent_text,
+    _extract_idle_session_info, _is_subagent_payload,
+    build_codebook_delta, compute_codebook_hash_key, extract_codebook_snapshot,
+    is_compacted_payload, load_agy_state, write_agy_state,
 )
+from schemas import idle_cache_guard as icg  # noqa: E402
 from schemas.netark_dlp_core import scan_plaintext_secrets  # noqa: E402
 
 AGY_SESSION_LRU_CAP = 32
@@ -90,7 +89,6 @@ def _cleanup_legacy_agy_tmp_files() -> None:
 
 
 def queue_agy_post_alert(cwd: str, message: str) -> None:
-    """Persist a one-shot PostToolUse alert for AGY PreInvocation to consume."""
     if not (msg := (message or "").strip()): return
     try: _agy_tmp_path(Path(cwd).resolve(), "netark_post_alert").write_text(json.dumps({"message": msg}, ensure_ascii=False), encoding="utf-8")
     except Exception: pass  # noqa: silent-except
@@ -105,31 +103,6 @@ def pop_agy_post_alert(cwd: str) -> str:
         path.unlink(missing_ok=True)
         return str(data.get("message") or "").strip() if isinstance(data, dict) else ""
     except Exception: return ""  # noqa: silent-except
-
-
-def _agy_session_keys(root: Path, payload: Optional[Dict[str, Any]]) -> Tuple[str, str, Optional[int]]:
-    rhash = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:12]
-    p = payload if isinstance(payload, dict) else {}
-    conv_id = ""
-    for key in ("conversationId", "conversation_id", "sessionId", "session_id"):
-        val = p.get(key)
-        if isinstance(val, str) and val.strip():
-            conv_id = val.strip()
-            break
-    inv_num: Optional[int] = None
-    for key in ("invocationNum", "invocation_num"):
-        raw_inv = p.get(key)
-        if raw_inv is None or raw_inv == "" or isinstance(raw_inv, bool) or not isinstance(raw_inv, (int, str)):
-            continue
-        try:
-            parsed = int(raw_inv)
-            if parsed < 0:
-                continue
-            inv_num = parsed
-            break
-        except (TypeError, ValueError):
-            inv_num = None
-    return rhash, conv_id, inv_num
 
 
 def _update_agy_lru(
@@ -252,21 +225,34 @@ def _read_payload_and_cwd(default_cwd: str, payload: Optional[Dict[str, Any]] = 
     return payload, cwd
 
 
+def _build_slim_subagent_context(cwd: str) -> str:
+    """Build <=1200-char subagent boot context (@D + HYG rules + Lookup Rule; no @M/@C/@G/HANDOVER)."""
+    out = _build_slim_subagent_text(_load_compact_codebook(Path(cwd).resolve()))
+    return "" if (not out or scan_plaintext_secrets(out)) else out
+
+
 def _run_session_start_mode(host: str, default_cwd: str, payload: Optional[Dict[str, Any]] = None) -> int:
     """Inject Turn-1 Codebook Map & Handover into host session context."""
     payload, cwd = _read_payload_and_cwd(default_cwd, payload)
-    ctx = build_session_context(cwd)
+    root = Path(cwd).resolve()
+    is_sub_any = _is_subagent_payload(payload)
+    skey, tpath = _extract_idle_session_info(root, payload)
+    if skey and not is_sub_any:
+        icg.record_session_activity(skey, tpath)
+    is_sub = host == "agy" and is_sub_any
+    ctx = _build_slim_subagent_context(cwd) if is_sub else build_session_context(cwd)
     if host == "agy":
         _cleanup_legacy_agy_tmp_files()
         if ctx:
-            rhash, conv_id, inv_num = _agy_session_keys(root := Path(cwd).resolve(), payload)
+            rhash, conv_id, inv_num = _agy_session_keys(root, payload)
             if (conv_id or inv_num is not None) and (compact := _load_compact_codebook(root)):
                 curr_snap = extract_codebook_snapshot(compact)
-                skey = f"{rhash}:{conv_id}" if conv_id else f"{rhash}:__inv__"
-                _update_agy_lru(skey, compute_codebook_hash_key(curr_snap), curr_snap=curr_snap, inv_num=inv_num)
+                skey_cb = f"{rhash}:{conv_id}" if conv_id else f"{rhash}:__inv__"
+                _update_agy_lru(skey_cb, compute_codebook_hash_key(curr_snap), curr_snap=curr_snap, inv_num=inv_num)
         print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}] if ctx else []}, ensure_ascii=False))
         return 0
-    if ctx: print(ctx)
+    if ctx:
+        print(ctx)
     return 0
 
 
@@ -280,17 +266,38 @@ def _format_refresh_codebook(compact: str) -> str:
 def _run_pre_invocation_mode(host: str, default_cwd: str, payload: Optional[Dict[str, Any]] = None) -> int:
     """Inject Turn-N systemMessage Codebook Context before model invocation (3-tier/delta for AGY)."""
     payload, cwd = _read_payload_and_cwd(default_cwd, payload)
+    root = Path(cwd).resolve()
+    is_sub = _is_subagent_payload(payload)
+    skey, tpath = _extract_idle_session_info(root, payload)
+    brake = icg.evaluate_idle_cache_brake(skey, cwd, payload, is_subagent=is_sub)
+    if brake.get("action") == "terminate":
+        err_msg = str(brake.get("user_message") or "")
+        if host == "agy":
+            print(json.dumps({"injectSteps": [{"errorMessage": {"userMessage": err_msg}}], "terminationBehavior": "terminate"}, ensure_ascii=False))
+            return 0
+        print(json.dumps({"decision": "block", "reason": err_msg}, ensure_ascii=False) if host == "claude" else err_msg)
+        return 2
     if host == "agy":
-        compact = _load_compact_codebook(root := Path(cwd).resolve())
+        compact = _load_compact_codebook(root)
         should_inject, is_first, delta_msg = _eval_agy_pre_invocation(root, compact, payload)
         if not should_inject:
             msg = ""
         elif is_first:
-            msg = build_session_context(cwd)
+            msg = _build_slim_subagent_context(cwd) if is_sub else build_session_context(cwd)
+        elif is_sub:
+            msg = ""
         else:
             msg = delta_msg if delta_msg is not None else _format_refresh_codebook(compact)
-        print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": s}} for s in (msg, pop_agy_post_alert(cwd)) if s]}, ensure_ascii=False))
+        steps: List[Dict[str, Any]] = [{"systemMessage": {"systemMessage": s}} for s in (msg, pop_agy_post_alert(cwd)) if s]
+        if skey and not is_sub:
+            rec = icg.record_session_activity(skey, tpath)
+            if (lamp := icg.build_handover_watermark_lamp(cwd, int(rec.get("last_tokens") or 0), rec)):
+                icg._persist_lamp_bucket(skey, int(rec.get("last_lamp_bucket") or 0))
+                steps.append({"systemMessage": {"systemMessage": "", "metadata": {"user_markdown": lamp}}})
+        print(json.dumps({"injectSteps": steps}, ensure_ascii=False))
         return 0
+    if skey and not is_sub:
+        icg.record_session_activity(skey, tpath)
     ctx = build_session_context(cwd)
     if host == "claude": print(json.dumps({"additionalContext": ctx} if ctx else {}, ensure_ascii=False))
     elif ctx: print(ctx)

@@ -22,9 +22,9 @@ description: 通用根因除錯標準作業程序 (Root-Cause Debugging SOP) —
 3. **Step 3 — 入口邊界防衛斷言 (`Entry Input & Fail-Fast`)**：找到最初接收外部輸入或未驗證參數之模組入口，於入口處補齊 Early-Return / Fail-Fast 邊界驗證，從源頭阻斷髒資料流入。
 
 ## 3. 最小邊界修復與防作弊鐵律 (Minimal Fix & Anti-Gaming)
-- **只修病根，不改裁判**：針對根因進行最小範圍之精準修改 (`edit`)，**嚴禁透過放寬測試斷言、刪除測試案例或修改 `schemas/` 來掩蓋錯誤**。
+- **只修病根，不改裁判**：針對根因進行最小範圍之精準修改 (`edit`)，**嚴禁透過放寬測試斷言、刪除既有測試案例、調寬實機逾時／設定、或私下洗白資料庫（如 `DELETE`/`TRUNCATE` 正式狀態表）來掩蓋錯誤**；正式驗收測試必須提交至受版控的 `tests/`，禁止將驗收探針藏於 `scratch/`。
 - **路徑可攜性**：所有新增或修改之程式碼與設定一律使用專案相對路徑，嚴禁寫入本機絕對路徑。
 
 ## 4. 獨立驗證與三段式通報 (Oracle Verification & 3-Part Report)
-- 重新執行獨立驗證指令（如測試套件或 `python3 schemas/schema_validator.py --run-oracle`）確認 `exitCode === 0`。
+- 重新執行獨立驗證指令（如專案測試套件與 MCP `netark_guard(action="oracle")`；主倉庫 CLI 備援 `python3 schemas/schema_validator.py --run-oracle`）確認 `exitCode === 0`。
 - 以 **【結論 / 邊界與異常 / 下一步行動】** 三段式結構回報根因與驗證結果。

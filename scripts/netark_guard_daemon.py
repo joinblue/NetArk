@@ -19,15 +19,16 @@ from schemas.guard_slots_and_audit import (  # noqa: E402,F401
     _resolve_audit_path, append_signed_audit_log, generate_offline_license_token, verify_enterprise_license,
 )
 from schemas.hook_lifecycle import (  # noqa: E402
-    _check_governance_pre_write, _run_pre_invocation_mode, _run_session_start_mode,
-    queue_agy_post_alert,
+    _check_governance_pre_write, _run_pre_invocation_mode, _run_session_start_mode, queue_agy_post_alert,
 )
 from schemas.netark_guard_core import (  # noqa: E402
     evaluate_command_and_path, load_enterprise_policy, normalize_and_deobfuscate, redact_sensitive_payload,
 )
+from schemas import idle_cache_guard as icg  # noqa: E402
 from schemas.guard_remediation import format_guard_remediation  # noqa: E402
 from schemas.ribc_gate import SUBAGENT_TOOL_NAMES, evaluate_subagent_invocation  # noqa: E402
-from schemas.topology_graph import check_code_to_spec_drift, query_codebook_entry  # noqa: E402
+from schemas.session_context_builder import _extract_idle_session_info, _is_subagent_payload  # noqa: E402
+from schemas.topology_graph import query_codebook_entry  # noqa: E402
 
 _FAST_PATH_TOOLS = {"bash", "run_command", "read", "read_file", "ls", "find", "grep", "write", "edit", "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
 
@@ -191,8 +192,6 @@ def _run_post_hook_mode(host: str, default_cwd: str) -> int:
     drift_msg: Optional[str] = None
     if rel.startswith("memory/") and rel.endswith(".md") and not rel.endswith("CONTEXT_MAP.md") and target is not None:
         drift_msg = _run_post_memory_sync(target, root, rel)
-    elif rel and not rel.startswith("memory/"):
-        drift_msg = check_code_to_spec_drift(root, rel)
     if host == "agy":
         if drift_msg:
             queue_agy_post_alert(cwd, drift_msg)
@@ -206,6 +205,9 @@ def _run_stop_mode(host: str, default_cwd: str) -> int:
     payload = _parse_stdin_json()
     cwd, _, _ = _resolve_cwd_and_tool(payload, default_cwd)
     root = Path(cwd).resolve()
+    skey, tpath = _extract_idle_session_info(root, payload)
+    if skey and not _is_subagent_payload(payload):
+        icg.record_session_activity(skey, tpath)
     if (root / "scripts" / "auto_update_map.py").exists():
         subprocess.run([sys.executable, str(root / "scripts" / "auto_update_map.py")], cwd=str(root), capture_output=True, check=False)
     elif (root / "memory").is_dir():

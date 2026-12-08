@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 MAX_DELTA_ITEMS = 12
 MAX_DELTA_RATIO = 0.35
+SLIM_SUBAGENT_MAX_CHARS = 1200
 REFRESH_NOTICE = "> 🔄 [Codebook Refresh] 本份取代先前 Map（僅列異動項目，未列項目沿用前版），舊短代碼以本份為準。"
 _STATIC_PREFIXES = ("@R ", "[HYG-AST]", "[HYG-DEBUG]", "[DELEGATE]", "💡 [Lookup Rule]")
 _EDGE_SPLIT_RE = re.compile(r"\s+(?:<|=>|->)\s+")
@@ -280,3 +281,83 @@ def is_compacted_payload(payload: Optional[Dict[str, Any]]) -> bool:
     if not isinstance(payload, dict):
         return False
     return any(payload.get(flag) is True for flag in _COMPACTION_FLAGS) or payload.get("event") in ("PostCompact", "PreCompress")
+
+
+def _is_subagent_payload(payload: Optional[Dict[str, Any]]) -> bool:
+    """Return True only when payload has non-empty str conversationId != rootConversationId."""
+    if not isinstance(payload, dict):
+        return False
+    cid, rid = payload.get("conversationId"), payload.get("rootConversationId")
+    if not isinstance(cid, str) or not isinstance(rid, str):
+        return False
+    cid_s, rid_s = cid.strip(), rid.strip()
+    return bool(cid_s and rid_s and cid_s != rid_s)
+
+
+def _build_slim_subagent_text(compact: str) -> str:
+    """Extract <=1200-char subagent boot text (@D + HYG rules + Lookup Rule; no @M/@C/@G/HANDOVER)."""
+    if not compact:
+        return ""
+    header, dirs_line, hyg_lines, lookup_line = "", "", [], ""
+    for raw_ln in compact.splitlines():
+        stripped = raw_ln.strip()
+        if not stripped:
+            continue
+        if not header and stripped.startswith("## "):
+            header = stripped
+        elif not dirs_line and stripped.startswith("@D "):
+            dirs_line = stripped
+        elif stripped.startswith(("[HYG-AST]", "[HYG-DEBUG]")):
+            hyg_lines.append(f"  {stripped}")
+        elif not lookup_line and stripped.startswith("💡 [Lookup Rule]"):
+            lookup_line = stripped
+    fixed = [p for p in (header, *hyg_lines, lookup_line) if p]
+    if dirs_line:
+        budget = SLIM_SUBAGENT_MAX_CHARS - (sum(len(p) for p in fixed) + len(fixed))
+        if len(dirs_line) > budget and budget > 20:
+            dirs_line = dirs_line[: budget - 4].rstrip() + " ..."
+        elif budget <= 20:
+            dirs_line = ""
+    out = "\n".join(p for p in (header, dirs_line, *hyg_lines, lookup_line) if p)
+    if len(out) > SLIM_SUBAGENT_MAX_CHARS:
+        out = out[: SLIM_SUBAGENT_MAX_CHARS - 3].rstrip() + "..."
+    return out
+
+
+def _agy_session_keys(root: Path, payload: Optional[Dict[str, Any]]) -> Tuple[str, str, Optional[int]]:
+    """Extract normalized workspace hash, conversation/session id, and non-negative invocationNum."""
+    rhash = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:12]
+    p = payload if isinstance(payload, dict) else {}
+    conv_id = ""
+    for key in ("conversationId", "conversation_id", "sessionId", "session_id"):
+        val = p.get(key)
+        if isinstance(val, str) and val.strip():
+            conv_id = val.strip()
+            break
+    inv_num: Optional[int] = None
+    for key in ("invocationNum", "invocation_num"):
+        raw_inv = p.get(key)
+        if raw_inv is None or raw_inv == "" or isinstance(raw_inv, bool) or not isinstance(raw_inv, (int, str)):
+            continue
+        try:
+            parsed = int(raw_inv)
+            if parsed < 0:
+                continue
+            inv_num = parsed
+            break
+        except (TypeError, ValueError):
+            inv_num = None
+    return rhash, conv_id, inv_num
+
+
+def _extract_idle_session_info(root: Path, payload: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+    """Extract normalized `<rhash>:<conv_id>` session key and transcript path from hook payload."""
+    rhash, conv_id, _ = _agy_session_keys(root, payload)
+    p = payload if isinstance(payload, dict) else {}
+    tp = ""
+    for key in ("transcriptPath", "transcript_path"):
+        val = p.get(key)
+        if isinstance(val, str) and val.strip():
+            tp = val.strip()
+            break
+    return (f"{rhash}:{conv_id}" if conv_id else ""), tp

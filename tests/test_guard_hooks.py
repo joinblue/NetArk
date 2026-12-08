@@ -72,6 +72,54 @@ class TestGuardHooks(unittest.TestCase):
                 self.assertEqual(redir.get("decision"), "deny", (rel, redir))
                 self.assertIn("MCP-PROB-01-REDIRECT", redir.get("reason", ""), redir)
 
+    def test_200_13_subagent_slim_boot_and_optin_idle_cache_brake(self) -> None:
+        import os
+        import time
+        from schemas import idle_cache_guard as icg
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_closed_mcp_init(tmp, target="agy", lang="en")
+            # Subagent SessionStart receives slim boot (<= 2500 chars) vs main full codebook map
+            main_ss = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "netark_mcp_server.py"), "hook", "--session-start-mode", "agy", "--cwd", tmp],
+                input=json.dumps({"workspacePaths": [tmp], "conversationId": "c-main", "rootConversationId": "c-main"}),
+                cwd=tmp,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            sub_ss = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "netark_mcp_server.py"), "hook", "--session-start-mode", "agy", "--cwd", tmp],
+                input=json.dumps({"workspacePaths": [tmp], "conversationId": "c-sub", "rootConversationId": "c-main"}),
+                cwd=tmp,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertLess(len(sub_ss.stdout), len(main_ss.stdout))
+            self.assertIn("[HYG-AST]", sub_ss.stdout)
+            self.assertNotIn("@M (Nodes)", sub_ss.stdout)
+            self.assertNotIn("Session Boot Handover", sub_ss.stdout)
+
+            # Opt-In idle cache brake: disabled by default, enabled via NETARK_IDLE_BRAKE=1 (15m / 250K defaults)
+            state_path = Path(tmp) / "idle_state.json"
+            tpath = Path(tmp) / "t.jsonl"
+            tpath.write_text(json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": 40000, "cache_read_tokens": 220000}) + "\n", encoding="utf-8")
+            icg.record_session_activity("ws:main", str(tpath), now_ts=1000.0, state_path=state_path)
+            orig = os.environ.pop("NETARK_IDLE_BRAKE", None)
+            try:
+                self.assertEqual(icg.evaluate_idle_cache_brake("ws:main", tmp, now_ts=5000.0, state_path=state_path)["action"], "allow")
+                os.environ["NETARK_IDLE_BRAKE"] = "1"
+                res = icg.evaluate_idle_cache_brake("ws:main", tmp, now_ts=2000.0, state_path=state_path)
+                self.assertEqual(res["action"], "terminate")
+                bypass = icg.evaluate_idle_cache_brake("ws:main", tmp, now_ts=2060.0, state_path=state_path)
+                self.assertEqual(bypass.get("bypassed"), True)
+            finally:
+                if orig is None:
+                    os.environ.pop("NETARK_IDLE_BRAKE", None)
+                else:
+                    os.environ["NETARK_IDLE_BRAKE"] = orig
+
 
 if __name__ == "__main__":
     unittest.main()
