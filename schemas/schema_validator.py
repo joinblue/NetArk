@@ -13,11 +13,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 SCHEMAS_DIR = Path(__file__).resolve().parent
-if str(SCHEMAS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCHEMAS_DIR))
+for _p in (SCHEMAS_DIR.parent, SCHEMAS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-from topology_graph import (  # type: ignore  # noqa: E402
+from schemas.memory_contract import (  # noqa: E402
+    OFFICIAL_TYPES,
     WIKI_TYPES,
+    resolve_project_namespace,
+    validate_frontmatter_contract_fallback,
+)
+from topology_graph import (  # type: ignore  # noqa: E402
     _match_gitignore_rule,
     check_as06_node_exclusivity,
     check_stub_syntax,
@@ -44,7 +50,6 @@ EPISTEMIC_TAGS = {
     "unverified_count": re.compile(r"(?m)^\s*(?:[-*+]|\d+\.)\s+`?\[UNVERIFIED\]`?(?!\*\*：)"),
 }
 
-OFFICIAL_TYPES = {"constitution", "rule", "adr", "blueprint", "spec", "audit"}
 PROSE_LINE_BUDGETS: Dict[str, int] = {
     "constitution": 50, "rule": 50, "adr": 50, "blueprint": 250, "spec": 160, "audit": 160,
     "wiki": 500, "note": 500, "sop": 500, "glossary": 500, "digest": 500,
@@ -106,9 +111,11 @@ def check_as05_portability(raw_content: str) -> List[str]:
     return errors
 
 
-def generate_prescription_skeleton(md_path: Path, project_root: Path, fm: Dict[str, Any] | None) -> str:
+def generate_prescription_skeleton(md_path: Path | str, project_root: Path | str, fm: Dict[str, Any] | None = None) -> str:
     today_str = time.strftime("%Y-%m-%d")
-    rel_path = (str(md_path.relative_to(project_root)) if md_path.is_relative_to(project_root) else md_path.name).replace("\\", "/")
+    md_p, root_p = Path(md_path), Path(project_root)
+    rel_path = (str(md_p.relative_to(root_p)) if md_p.is_relative_to(root_p) else (md_p.name if md_p.is_absolute() else str(md_p))).replace("\\", "/")
+    ns = resolve_project_namespace(root_p)
     fm_dict = fm if isinstance(fm, dict) else {}
     ctx_idx = fm_dict.get("context_index") if isinstance(fm_dict.get("context_index"), dict) else {}
     node_id = fm_dict.get("node_id", "MEM-2026-9999")
@@ -143,7 +150,7 @@ def generate_prescription_skeleton(md_path: Path, project_root: Path, fm: Dict[s
         f'verification_oracle:\n  type: "schema_check"\n  command: "python3 schemas/schema_validator.py --file {rel_path}"\n'
         f'  expected_exit_code: 0\n  falsifiable_criterion: "若 {rel_path} 未通過 Schema 驗證，則本記憶節點判定無效。"\n'
         f'context_index:\n  domain_code: "{domain_code}"\n  node_key: "{node_key}"\n'
-        f'  facet_tags:\n    - "NetArk:Architecture:Spec:Governance"\n  keywords:\n    - "{node_key}"\n    - "Governance"\n'
+        f'  facet_tags:\n    - "{ns}:Architecture:Spec:Governance"\n  keywords:\n    - "{node_key}"\n    - "Governance"\n'
         f'  summary_1line: "請填寫 10~160 字元之單行精準摘要，供漸進式揭露索引注入。"\n'
         f'topology:\n  depends_on:\n    - "000.SOUL.v1"\n  supersedes: []\n  conflicts_with: []\n'
         f'  verified_by:\n    - "schemas/schema_validator.py"\n  affected_paths:\n    - "schemas/schema_validator.py"\n---\n\n'
@@ -164,6 +171,7 @@ def validate_against_schema(data: Dict[str, Any], schema: Dict[str, Any], label:
         for req in schema.get("required", []):
             if req not in data:
                 errors.append(f"[{label}] Missing required field: {req}")
+        errors.extend(validate_frontmatter_contract_fallback(data, label))
     return errors
 
 

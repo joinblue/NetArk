@@ -143,7 +143,7 @@ def _eval_agy_pre_invocation(
     tier2_new = (not conv_id) and (inv_num == 0 or (inv_num == 1 and prev_inv != 0))
     if prev_hash is None or tier2_new or is_compacted_payload(payload):
         return True, True, None
-    if inv_num is not None and inv_num > 0 and prev_inv is not None and inv_num < prev_inv:
+    if inv_num is not None and inv_num > 1 and prev_inv is not None and inv_num < prev_inv:
         return True, False, None
     if prev_hash == cur_hash:
         return False, False, None

@@ -15,16 +15,10 @@ from schemas import schema_validator as sv  # noqa: E402
 from schemas.code_hygiene_ast import verify_spec_ast_symbols  # noqa: E402
 from schemas.codebook_compiler import _derive_entry_short_code  # noqa: E402
 from schemas.doc_initializer import default_lifecycle_status  # noqa: E402
+from schemas.memory_contract import INTENT_ROUTES, build_default_facet_tag, resolve_project_namespace  # noqa: E402,F401
 from schemas.netark_dlp_core import check_prewrite_secret_lint  # noqa: E402
 from schemas.topology_graph import load_all_memory_nodes, parse_markdown_frontmatter  # noqa: E402
 from schemas.workspace_placement_guard import check_spec_blueprint_required, check_spec_filename_format  # noqa: E402
-
-INTENT_ROUTES: Dict[str, Tuple[str, str, str]] = {
-    "wiki": ("memory/wiki", "310", "wiki"), "note": ("memory/wiki", "310", "note"),
-    "sop": ("memory/wiki", "320", "sop"), "glossary": ("memory/wiki", "330", "glossary"),
-    "blueprint": ("memory/specs", "200", "blueprint"),
-    "spec": ("memory/specs", "500", "spec"), "audit": ("memory/audits", "700", "audit"), "handover": ("memory/episodic", "900", "digest"),
-}
 
 
 def _extract_wikilinks_outside_fenced_blocks(body: str) -> List[str]:
@@ -171,8 +165,9 @@ def _validate_record_inputs(
     intent: str, mode: str, title: str, body: str, rel_path: str, dom: str, art_type: str, affected_paths: Any, root: Path,
     stub_paths: Any = None, scope_err: str | None = None, supersedes: Any = None, shard_modules: Any = None, parent_blueprint: Any = None,
     scope_profile: Any = None, target_path: str = "", eff_status: str = "",
+    contract_errors: Optional[List[str]] = None, contract_prescriptions: Optional[List[str]] = None,
 ) -> Tuple[Dict[str, int], int, int, List[str], List[str]]:
-    errors, prescriptions, counts = [], [], {k: len(pat.findall(body)) for k, pat in sv.EPISTEMIC_TAGS.items()}
+    errors, prescriptions, counts = list(contract_errors or []), [p for p in (contract_prescriptions or []) if p], {k: len(pat.findall(body)) for k, pat in sv.EPISTEMIC_TAGS.items()}
     if mode not in {"preflight", "write"}: errors.append(f"Invalid mode '{mode}'. Expected 'preflight' or 'write'.")
     if not title.strip() or not body.strip(): errors.append("Both 'title' and 'body' must be non-empty.")
     has_tp_err = False
@@ -260,12 +255,13 @@ def _merge_existing_topology(
 def _merge_existing_context_index(
     art_type: str, dom: str, node_slug: str, is_official: bool, summary: str,
     topic_tag: str, has_explicit_topic: bool, ex_ci: Dict[str, Any],
+    project_ns: str = "NetArk", resolved_keywords: Optional[List[str]] = None, resolved_facets: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     ctx_dom = str(ex_ci.get("domain_code") or dom)
     node_key = str(ex_ci.get("node_key") or f"{ctx_dom}.{node_slug}.v1")
-    default_facet = "NetArk:Episodic:Handover:SessionState" if (art_type == "digest" and not has_explicit_topic) else f"NetArk:{topic_tag}:{art_type.title()}:{'Official' if is_official else art_type.title()}"
-    facets = ex_ci["facet_tags"] if (not has_explicit_topic and isinstance(ex_ci.get("facet_tags"), list) and ex_ci["facet_tags"]) else [default_facet]
-    keywords = ex_ci["keywords"] if (isinstance(ex_ci.get("keywords"), list) and ex_ci["keywords"]) else [node_slug, art_type]
+    default_facet = build_default_facet_tag(project_ns, topic_tag, art_type, is_official, has_explicit_topic)
+    facets = list(resolved_facets) if resolved_facets is not None else (ex_ci["facet_tags"] if (not has_explicit_topic and isinstance(ex_ci.get("facet_tags"), list) and ex_ci["facet_tags"]) else [default_facet])
+    keywords = list(resolved_keywords) if resolved_keywords is not None else (ex_ci["keywords"] if (isinstance(ex_ci.get("keywords"), list) and ex_ci["keywords"]) else [node_slug, art_type])
     ci: Dict[str, Any] = {"domain_code": ctx_dom}
     if "subdomain" in ex_ci and ex_ci["subdomain"] is not None: ci["subdomain"] = ex_ci["subdomain"]
     elif art_type == "digest" and ctx_dom == "900": ci["subdomain"] = "910"
@@ -282,17 +278,17 @@ def _build_record_frontmatter(
     counts: Dict[str, int], body: str, relates_to: Any, affected_paths: Any, root: Path, stub_paths: Any = None,
     topic_tag: str = "General", has_explicit_topic: bool = False, parent_blueprint: Any = None,
     shard_modules: Any = None, supersedes: Any = None, scope_profile: Dict[str, Any] | None = None,
-    existing_fm: Dict[str, Any] | None = None,
+    existing_fm: Dict[str, Any] | None = None, explicit_status: Optional[str] = None,
+    resolved_keywords: Optional[List[str]] = None, resolved_facets: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    today = datetime.date.today().isoformat()
-    ex_fm = existing_fm if isinstance(existing_fm, dict) else {}
+    today, ex_fm, project_ns = datetime.date.today().isoformat(), (existing_fm if isinstance(existing_fm, dict) else {}), resolve_project_namespace(root)
     art_type = str(ex_fm.get("artifact_type") or art_type)
     is_official = art_type in sv.OFFICIAL_TYPES
     ex_ci = ex_fm.get("context_index") if isinstance(ex_fm.get("context_index"), dict) else {}
     ex_topo = ex_fm.get("topology") if isinstance(ex_fm.get("topology"), dict) else {}
     created = str(ex_fm.get("created_at") or today)
     clean_title = re.sub(r"[\r\n\"]+", " ", title).strip()
-    summary = clean_title if 10 <= len(clean_title) <= 160 else f"NetArk {art_type}: {clean_title}"[:160]
+    summary = clean_title if 10 <= len(clean_title) <= 160 else f"{project_ns} {art_type}: {clean_title}"[:160]
     summary = f"{summary} governance node"[:160] if len(summary) < 10 else summary
     has_disk_val = (root / "schemas" / "schema_validator.py").exists()
     default_oracle = ({"type": "schema_check" if has_disk_val else "bash_assert", "command": f"python3 schemas/schema_validator.py --file {rel_path}" if has_disk_val else f"test -f {rel_path}", "expected_exit_code": 0, "falsifiable_criterion": f"Fail if {rel_path} is missing or fails schema checks."} if is_official else None)
@@ -301,6 +297,9 @@ def _build_record_frontmatter(
     if ex_fm.get("status"):
         init_status = str(ex_fm["status"])
         if "reviewer" in ex_fm: reviewer_obj = ex_fm["reviewer"]
+    if explicit_status:
+        if explicit_status != str(ex_fm.get("status") or ""): reviewer_obj = None
+        init_status = explicit_status
     author_obj = ex_fm["author"] if isinstance(ex_fm.get("author"), dict) and ex_fm["author"] else {"role": "architect", "model": "agy/orchestrator-argon"}
     eff_scope = scope_profile if scope_profile is not None else (ex_fm["scope_profile"] if isinstance(ex_fm.get("scope_profile"), dict) else None)
     digest_fields: Dict[str, Any] = {}
@@ -309,5 +308,5 @@ def _build_record_frontmatter(
         for k in ("active_blueprint", "active_shards"):
             if k in ex_fm: digest_fields[k] = ex_fm[k]
     topo = _merge_existing_topology(art_type, rel_path, body, root, has_disk_val, relates_to, affected_paths, stub_paths, parent_blueprint, shard_modules, supersedes, ex_topo)
-    ci = _merge_existing_context_index(art_type, dom, node_slug, is_official, summary, topic_tag, has_explicit_topic, ex_ci)
+    ci = _merge_existing_context_index(art_type, dom, node_slug, is_official, summary, topic_tag, has_explicit_topic, ex_ci, project_ns=project_ns, resolved_keywords=resolved_keywords, resolved_facets=resolved_facets)
     return {"node_id": node_id, "artifact_type": art_type, "access_tier": str(ex_fm.get("access_tier") or ("restricted" if is_official else "standard")), "priority": str(ex_fm.get("priority") or ("high" if (is_official or art_type == "digest") else "normal")), "status": init_status, "created_at": created, "updated_at": today, "author": author_obj, "reviewer": reviewer_obj, "content_checksum": checksum, "epistemic_profile": counts, "verification_oracle": oracle, **digest_fields, **({"scope_profile": eff_scope} if eff_scope is not None else {}), "context_index": ci, "topology": topo}

@@ -14,11 +14,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "schemas"))
+for _p in (Path(__file__).resolve().parent.parent, Path(__file__).resolve().parent.parent / "schemas"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 from code_hygiene_ast import discover_workspace_code_files, get_brain_rel_dir, scan_code_intelligence_single_pass  # type: ignore
 from codebook_compiler import compile_codebook_map, render_context_map, render_private_context_map  # type: ignore
 from netark_guard_core import scan_plaintext_secrets  # type: ignore
 from schema_validator import compute_body_checksum, is_gitignored_path, parse_markdown_frontmatter  # type: ignore
+from schemas.memory_contract import OFFICIAL_TYPES, WIKI_TYPES  # type: ignore
 from topology_graph import query_codebook_entry  # type: ignore
 
 build_codebook_map = compile_codebook_map
@@ -34,7 +37,6 @@ DEFAULT_DOMAIN_LAYERS = {
     "800": "800 外部規格與參考文獻 (External Specs & References)",
     "900": "900 歷史封存與交接節點 (Episodic Handover & Archived Nodes)", "910": "910 情節交接與會話狀態 (Episodic Handover & Session State)",
 }
-OFFICIAL_TYPES, WIKI_TYPES = {"constitution", "rule", "adr", "blueprint", "spec", "audit"}, {"wiki", "note", "sop", "glossary", "digest"}
 WIKILINK_RE = re.compile(r"\[\[([A-Za-z0-9_.-]+)(?:\|[^\]]+)?\]\]")
 MD_LINK_PATTERN = re.compile(r"(\[[^\]]+\]\()([^)\s]+)(\))")
 

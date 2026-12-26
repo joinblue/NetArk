@@ -35,7 +35,7 @@ DEFAULT_ENTERPRISE_POLICY: Dict[str, Any] = {
     "session_vault_disabled": True,
     "custom_redact_literals": [],
     "custom_secret_patterns": [],
-    "protected_paths": [".netark/", ".agents/", ".claude/", ".github/workflows/", "schemas/"],
+    "protected_paths": [".netark/", ".agents/", ".claude/", ".pi/", ".github/workflows/"],
     "entropy_threshold": 4.35,
     "entropy_min_token_len": 24,
     "enforce_license_gate": False,

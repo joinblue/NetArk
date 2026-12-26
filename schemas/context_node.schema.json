@@ -87,6 +87,7 @@
         },
         "topic": {
           "type": ["string", "null"],
+          "pattern": "^[A-Za-z0-9_-]+$",
           "description": "專案動態主題線頭名稱 (與 facet_tags 第 2 段對應)"
         }
       },

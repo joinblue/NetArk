@@ -19,10 +19,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 SCHEMAS_DIR = Path(__file__).resolve().parent
-if str(SCHEMAS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCHEMAS_DIR))
+for _p in (SCHEMAS_DIR.parent, SCHEMAS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 import schema_validator as sv  # type: ignore  # noqa: E402
+from schemas.memory_contract import (  # noqa: E402,F401
+    GENERIC_TOPICS, TOPIC_TAG_RE, build_default_facet_tag,
+    resolve_project_namespace, rewrite_template_namespace,
+)
 
 NODE_ID_RE = re.compile(r"MEM-(\d{4})-(\d{4,})")
 FM_NODE_ID_RE = re.compile(r'(?m)^node_id:\s*["\']?MEM-(\d{4})-(\d{4,})["\']?\s*(?:#.*)?$')
@@ -30,8 +35,6 @@ FM_NODE_KEY_RE = re.compile(r'(?m)^[ \t]*node_key:\s*["\']?([^"\'\s#]+)["\']?\s*
 SENTINEL_SEQ_MIN = 9900
 SENTINEL_SEQ_MAX = 9999
 WIKILINK_RE = re.compile(r"\[\[([A-Za-z0-9_.-]+)(?:\|[^\]]+)?\]\]")
-GENERIC_TOPICS = {"Wiki", "Governance", "General"}
-TOPIC_TAG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _extract_topics_from_file(md_file: Path) -> List[str]:
@@ -196,7 +199,7 @@ def render_core_memory_template(
         used_ids.add(final_id)
     if tmpl_key:
         used_keys.add(tmpl_key)
-    return rendered
+    return rewrite_template_namespace(rendered, resolve_project_namespace(memory_root.parent))
 
 
 def init_memory_node(  # noqa: god-function
@@ -265,17 +268,14 @@ def init_memory_node(  # noqa: god-function
         else ""
     )
 
+    ns = resolve_project_namespace(project_root)
     resolved_topic = normalize_topic_tag(topic, collect_existing_topics(project_root)) if topic else "General"
     topic_line = f'  topic: "{resolved_topic}"\n' if topic else ""
+    default_tag = build_default_facet_tag(ns, resolved_topic, artifact_type, is_official, bool(topic), for_init=True)
     if artifact_type == "digest" and not topic:
-        default_tag = "NetArk:Episodic:Digest:SessionLog"
         default_summary = f"{doc_title} 會話歷程與狀態摘要紀錄"
-    elif topic or artifact_type != "wiki":
-        default_tag = f"NetArk:{resolved_topic}:{artifact_type.title()}:{artifact_type.title()}"
-        default_summary = f"{doc_title} {'架構治理規範公文' if is_official else '知識庫條目'}"
     else:
-        default_tag = f"Library:Wiki:Document:{artifact_type}"
-        default_summary = f"{doc_title} 知識庫條目"
+        default_summary = f"{doc_title} {'架構治理規範公文' if is_official else '知識庫條目'}"
 
     deps_yaml = json.dumps([] if md_path.name == "000_SOUL.md" else ["000.SOUL.v1"])
 

@@ -13,16 +13,18 @@ Extracted from `schema_validator.py` to enforce modular separation:
 
 from __future__ import annotations
 
-import fnmatch, json, py_compile, re, subprocess
+import fnmatch, json, py_compile, re, subprocess, sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from schemas.memory_contract import WIKI_TYPES, search_reverse_lookup_matches  # noqa: E402
 
 try:
     import yaml  # type: ignore
 except ImportError:
     yaml = None
-
-WIKI_TYPES = {"wiki", "note", "sop", "glossary", "digest"}
 
 
 def parse_markdown_frontmatter(md_path: Path) -> Tuple[Dict[str, Any], str]:
@@ -301,7 +303,7 @@ def query_codebook_entry(project_root: Path, query: str) -> Dict[str, Any]:
     rev, intel_map = (idx.get("codebook_map") or {}).get("reverse_lookup"), idx.get("code_intelligence_map") or {}
     if not isinstance(rev, dict):
         return {"found": False, "query": query, "matches": []}
-    if isinstance(direct := rev.get(q) or rev.get(q.upper()), dict):
+    if isinstance(direct := rev.get(q) or rev.get(q.upper()) or rev.get(re.sub(r"(?<=\.)([A-Za-z]?)0+(\d+)", r"\1\2", q.upper())), dict):
         return _expand_entry_result(query, direct, rev, intel_map, project_root)
     nodes = _iter_unique_rev_nodes(rev)
     if (m_st := re.match(r"^(status|\d{3}):([A-Za-z_]+)$", q, re.IGNORECASE)):
@@ -314,15 +316,7 @@ def query_codebook_entry(project_root: Path, query: str) -> Dict[str, Any]:
     ql = q.lower()
     if (topic_nodes := sorted([n for n in nodes if _extract_rev_topic(n).lower() == ql], key=lambda x: str(x.get("path") or x.get("code") or ""))):
         return {"found": True, "query": q, "query_type": "topic", "topic": _extract_rev_topic(topic_nodes[0]), "matches": [_format_match_item(m) for m in topic_nodes]}
-    seen, matches = set(), []
-    for k, v in rev.items():
-        if not isinstance(v, dict):
-            continue
-        sig = (v.get("kind"), v.get("code"), v.get("path"))
-        hay = " ".join(str(v.get(f) or "") for f in ("code", "path", "node_id", "node_key", "topic", "summary_1line"))
-        if sig not in seen and (ql in str(k).lower() or ql in hay.lower()):
-            seen.add(sig)
-            matches.append(v)
+    matches = search_reverse_lookup_matches(rev, q)
     if not matches:
         return {"found": False, "query": query, "matches": []}
     res = _expand_entry_result(query, matches[0], rev, intel_map, project_root)

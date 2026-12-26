@@ -13,24 +13,19 @@ if str(ROOT_DIR) not in sys.path:
 
 from schemas import schema_validator as sv  # noqa: E402
 from schemas.codebook_compiler import render_context_map, render_private_context_map  # noqa: E402
-from schemas.doc_initializer import allocate_next_node_id, collect_existing_node_ids_and_keys, collect_existing_topics, normalize_scope_profile, normalize_topic_tag, render_core_memory_template  # noqa: E402
+from schemas.doc_initializer import allocate_next_node_id, collect_existing_node_ids_and_keys, collect_existing_topics, default_lifecycle_status, normalize_scope_profile, render_core_memory_template  # noqa: E402
 from schemas.guard_slots_and_audit import _resolve_audit_path, verify_enterprise_license  # noqa: E402
 from schemas.mcp_record_builder import (  # noqa: E402,F401
     INTENT_ROUTES, _build_record_frontmatter, _dump_yaml_frontmatter, _emit_yaml_lines,
     _load_existing_frontmatter, _merge_existing_record_args, _prepare_record_body,
     _resolve_record_target, _validate_path_list, _validate_record_inputs, collect_spec_negative_warnings,
 )
+from schemas.memory_contract import MCP_TOOLS_SCHEMA, resolve_record_contract_fields  # noqa: E402,F401
 from schemas.preflight_cache import consume_preflight_token, mint_preflight_token, prepare_record_args_with_token  # noqa: E402
 from schemas.topology_graph import check_topology_graph, collect_oracle_spec_drift_advisory, load_all_memory_nodes, parse_markdown_frontmatter, query_codebook_entry  # noqa: E402
 from scripts.auto_update_map import build_public_and_private_indices, verify_no_plaintext_secrets_before_index_write  # noqa: E402
 from scripts.netark_init import CORE_MEMORY_MAP, DEFAULT_ENTERPRISE_POLICY  # noqa: E402
 from scripts.sync_doc_metadata import apply_supersedes_transitions, load_all_node_paths, sync_auto_ledger  # noqa: E402
-
-MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
-    {"name": "netark_query", "description": "Call FIRST before reading files or guessing paths. Resolves abbreviated codebook IDs (e.g. '310.18' -> exact '*_NOTE.md' path; 'C15' -> file path + exact function line_start/line_end), status buckets ('status:reviewing'|'status:draft'|'310:draft'), topics, or 1-hop AST impact. Use returned path & line ranges for sliced reads instead of whole-file reads.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "Code/path/key/topic/bucket: '310.18' | 'C15' | 'schemas/foo.py' | 'status:reviewing' | 'status:draft' | '310:draft' | '<Topic>'"}, "project_id": {"type": "string"}}, "required": ["query"]}, "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
-    {"name": "netark_record", "description": "REQUIRED for ALL creating/updating of memory/**/*.md files (NEVER raw-write memory files). Pass optional target_path to update existing files in-place. Run mode='preflight' first (returns preflight_token on pass), then mode='write' with preflight_token (no need to resend body) to persist & auto-refresh CONTEXT_MAP.md.", "inputSchema": {"type": "object", "properties": {"intent": {"enum": ["wiki", "note", "sop", "glossary", "blueprint", "spec", "audit", "handover"]}, "title": {"type": "string"}, "body": {"type": "string"}, "mode": {"enum": ["preflight", "write"]}, "preflight_token": {"type": "string", "description": "Token from passing preflight; commit with mode='write' without resending body"}, "target_path": {"type": "string"}, "domain_code": {}, "slug": {}, "topic": {}, "parent_blueprint": {}, "shard_modules": {}, "stub_paths": {}, "scope_profile": {}, "supersedes": {}, "relates_to": {}, "affected_paths": {}}, "required": []}, "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
-    {"name": "netark_guard", "description": "Read-only governance diagnostics (NEVER whole-read CONTEXT_MAP.md past '## 2.'). Use 'handover' BEFORE triaging memory for active tracks/objective; 'oracle' after multi-file/spec edits for full schema+DAG check; 'status' for policy/license/dashboard URL; 'setup' for host hook CLI contract.", "inputSchema": {"type": "object", "properties": {"action": {"enum": ["status", "oracle", "handover", "setup"], "description": "handover=tracks/objective; oracle=schema+DAG; status=policy/dashboard; setup=hook contract"}}, "required": ["action"]}, "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
-]
 
 
 def get_embedded_asset_text(rel_path: str) -> str:
@@ -115,15 +110,16 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
     target_path_arg = str(args.get("target_path") or "")
     rel_path, dom, art_type, node_slug = _resolve_record_target(intent, title, str(args.get("slug") or ""), str(args.get("domain_code") or ""), root, target_path=target_path_arg)
     existed, existing_fm = _load_existing_frontmatter(root, rel_path)
-    existing_topics, raw_topic = collect_existing_topics(root), str(args.get("topic") or "").strip()
+    existing_topics = collect_existing_topics(root)
     norm_scope, scope_err = normalize_scope_profile(args.get("scope_profile"))
     eff_dom, eff_art, eff_aff, eff_stub, eff_pb, eff_shards, eff_sups, eff_scope = _merge_existing_record_args(args, dom, art_type, norm_scope, existing_fm)
-    resolved_topic = normalize_topic_tag(raw_topic, existing_topics, default_topic="Episodic" if eff_art == "digest" else "General")
-    counts, prose_lc, budget, errors, prescriptions = _validate_record_inputs(intent, mode, title, body, rel_path, eff_dom, eff_art, eff_aff, root, eff_stub, scope_err, eff_sups, eff_shards, eff_pb, eff_scope, target_path=target_path_arg, eff_status=(str(existing_fm.get("status") or "") if isinstance(existing_fm, dict) else ""))
+    unv_cnt = len(sv.EPISTEMIC_TAGS["unverified_count"].findall(body))
+    eff_status, exp_status, resolved_topic, has_exp_topic, resolved_kws, resolved_facets, c_errs, c_prescs = resolve_record_contract_fields(args, eff_art, node_slug, root, existing_topics, existing_fm, existed, unv_cnt, default_lifecycle_status(eff_art, unv_cnt)[0])
+    counts, prose_lc, budget, errors, prescriptions = _validate_record_inputs(intent, mode, title, body, rel_path, eff_dom, eff_art, eff_aff, root, eff_stub, scope_err, eff_sups, eff_shards, eff_pb, eff_scope, target_path=target_path_arg, eff_status=eff_status, contract_errors=c_errs, contract_prescriptions=c_prescs)
     body_clean, existing_nid = _prepare_record_body(title, body), (str(existing_fm.get("node_id") or "") if isinstance(existing_fm, dict) else "")
     is_ho = rel_path.startswith("memory/episodic/HANDOVER") and rel_path.endswith(".md")
     if not errors and is_ho:
-        fm_prev = _build_record_frontmatter(existing_nid or "MEM-0000-0000", eff_art, eff_dom, node_slug, title, rel_path, sv.compute_body_checksum(body_clean), counts, body_clean, args.get("relates_to"), args.get("affected_paths"), root, args.get("stub_paths"), resolved_topic, bool(raw_topic), args.get("parent_blueprint"), args.get("shard_modules"), args.get("supersedes"), norm_scope, existing_fm=existing_fm)
+        fm_prev = _build_record_frontmatter(existing_nid or "MEM-0000-0000", eff_art, eff_dom, node_slug, title, rel_path, sv.compute_body_checksum(body_clean), counts, body_clean, args.get("relates_to"), args.get("affected_paths"), root, args.get("stub_paths"), resolved_topic, has_exp_topic, args.get("parent_blueprint"), args.get("shard_modules"), args.get("supersedes"), norm_scope, existing_fm=existing_fm, explicit_status=exp_status, resolved_keywords=resolved_kws, resolved_facets=resolved_facets)
         hdr_text = _dump_yaml_frontmatter(fm_prev)
         hdr_lines, total_lines = len(hdr_text.splitlines()), len((hdr_text + body_clean).splitlines())
         budget = max(0, 65 - hdr_lines)
@@ -132,17 +128,17 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
             prescriptions.append("Trim handover body so frontmatter + body stays <= 65 total lines.")
     warnings = collect_spec_negative_warnings(intent, body)
     if mode == "preflight" or errors:
-        pre: Dict[str, Any] = {"ok": len(errors) == 0, "mode": mode, "target_path": rel_path, "epistemic_profile": counts, "prose_lines": prose_lc, "budget": budget, "existing_topics": existing_topics, "topic": resolved_topic, "errors": errors, "prescriptions": prescriptions, "license": lic}
+        pre: Dict[str, Any] = {"ok": len(errors) == 0, "mode": mode, "target_path": rel_path, "status": eff_status, "epistemic_profile": counts, "prose_lines": prose_lc, "budget": budget, "existing_topics": existing_topics, "topic": resolved_topic, "keywords": resolved_kws, "facet_tags": resolved_facets, "errors": errors, "prescriptions": prescriptions, "license": lic}
         if norm_scope is not None: pre["scope_profile"] = norm_scope
         if warnings: pre["warnings"] = warnings
         if mode == "preflight" and not errors: pre["preflight_token"] = mint_preflight_token(args, root)
         return pre
     node_id = existing_nid or allocate_next_node_id(root / "memory")
-    fm = _build_record_frontmatter(node_id, art_type, dom, node_slug, title, rel_path, sv.compute_body_checksum(body_clean), counts, body_clean, args.get("relates_to"), args.get("affected_paths"), root, args.get("stub_paths"), resolved_topic, bool(raw_topic), args.get("parent_blueprint"), args.get("shard_modules"), args.get("supersedes"), norm_scope, existing_fm=existing_fm)
+    fm = _build_record_frontmatter(node_id, art_type, dom, node_slug, title, rel_path, sv.compute_body_checksum(body_clean), counts, body_clean, args.get("relates_to"), args.get("affected_paths"), root, args.get("stub_paths"), resolved_topic, has_exp_topic, args.get("parent_blueprint"), args.get("shard_modules"), args.get("supersedes"), norm_scope, existing_fm=existing_fm, explicit_status=exp_status, resolved_keywords=resolved_kws, resolved_facets=resolved_facets)
     rendered = _dump_yaml_frontmatter(fm) + ("" if is_ho else "\n") + body_clean
     if (val_errs := _write_and_validate_record(root / rel_path, existed, rendered, fm, root)): return {"ok": False, "mode": "write", "target_path": rel_path, "errors": val_errs, "prescriptions": ["Fix validation errors and retry."], "license": lic}
     if active_tok: consume_preflight_token(active_tok, root)
-    return {"ok": True, "mode": "write", "node_id": node_id, "node_key": fm["context_index"]["node_key"], "target_path": rel_path, "status": fm["status"], "topic": resolved_topic, "epistemic_profile": counts, "license": lic}
+    return {"ok": True, "mode": "write", "node_id": node_id, "node_key": fm["context_index"]["node_key"], "target_path": rel_path, "status": fm["status"], "topic": resolved_topic, "keywords": fm["context_index"]["keywords"], "facet_tags": fm["context_index"]["facet_tags"], "epistemic_profile": counts, "license": lic}
 
 
 def _guard_oracle_check(root: Path, lic: Dict[str, Any]) -> Dict[str, Any]:
@@ -189,11 +185,11 @@ def _handle_netark_guard(args: Dict[str, Any], root: Path, cwd: str, lic: Dict[s
     return {"ok": True, "action": "status", "license": lic, "policy": policy_info, "audit_log": {"path": str(audit_path), "exists": audit_path.is_file(), "entries": entries}, "dashboard_url": os.environ.get("NETARK_ACTIVE_DASHBOARD_URL") or None}
 
 
-def execute_netark_query(root: Path, query: str, project_id: str = "") -> Dict[str, Any]:
+def execute_netark_query(root: Path | str, query: str, project_id: str = "") -> Dict[str, Any]:
     """Execute on-demand codebook, blueprint shard, or topic query via topology_graph."""
-    res = query_codebook_entry(root, query)
-    if project_id and isinstance(res, dict):
-        res.setdefault("project_id", project_id)
+    ws_root = root if isinstance(root, Path) else resolve_mcp_workspace_root(str(root))
+    res = query_codebook_entry(ws_root, str(query or ""))
+    if project_id and isinstance(res, dict): res.setdefault("project_id", project_id)
     return res
 
 

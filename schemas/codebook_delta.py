@@ -181,13 +181,31 @@ def _diff_section(
     return lines, n_add, n_mod, n_rem
 
 
+def _parse_dirs_line(dirs_line: str) -> Optional[Dict[str, str]]:
+    """Parse `@D (Dirs): K=path/ ...` tokens strictly; return None on malformed/space-split/duplicate tokens."""
+    stripped = (dirs_line or "").strip()
+    if not stripped:
+        return {}
+    m = re.match(r"^@D\b[^:]*:\s*(.*)$", stripped)
+    if not m:
+        return None
+    out: Dict[str, str] = {}
+    for tok in m.group(1).split():
+        if "=" not in tok:
+            return None
+        k, v = tok.split("=", 1)
+        if not k or not v or k in out:
+            return None
+        out[k] = f"{k}={v}"
+    return out
+
+
 def build_codebook_delta(
     prev_snap: Optional[Dict[str, Any]],
     curr_snap: Dict[str, Any],
     full_compact_text: str = "",
 ) -> Optional[str]:
     """Build compact Codebook Map · Refresh delta or return None to trigger full refresh."""
-    del full_compact_text
     if not is_valid_snapshot(prev_snap) or not is_valid_snapshot(curr_snap):
         return None
     assert prev_snap is not None
@@ -196,7 +214,14 @@ def build_codebook_delta(
     total_base = len(prev_nodes) + len(prev_sn)
     if total_base == 0 or (len(curr_nodes) + len(curr_sn)) == 0:
         return None
-    if prev_snap.get("dirs", "") != curr_snap.get("dirs", ""):
+    prev_dirs_raw, curr_dirs_raw = prev_snap.get("dirs", ""), curr_snap.get("dirs", "")
+    prev_dirs, curr_dirs = _parse_dirs_line(prev_dirs_raw), _parse_dirs_line(curr_dirs_raw)
+    if prev_dirs is None or curr_dirs is None or (bool(prev_dirs) != bool(curr_dirs)):
+        return None
+    if any(k in curr_dirs and prev_dirs[k] != curr_dirs[k] for k in prev_dirs):
+        return None
+    d_lines, da, dm, dr = _diff_section("Dir", prev_dirs, curr_dirs)
+    if prev_dirs_raw != curr_dirs_raw and not d_lines:
         return None
 
     n_lines, na, nm, nr = _diff_section("Node", prev_nodes, curr_nodes)
@@ -206,7 +231,7 @@ def build_codebook_delta(
     )
     g_lines, ga, gm, gr = _diff_section("Graph", prev_snap["graph"], curr_snap["graph"])
 
-    n_add, n_mod, n_rem = na + ma + sa + ga, nm + mm + sm + gm, nr + mr + sr + gr
+    n_add, n_mod, n_rem = da + na + ma + sa + ga, dm + nm + mm + sm + gm, dr + nr + mr + sr + gr
     total_diff = n_add + n_mod + n_rem
     if total_diff == 0 or total_diff > MAX_DELTA_ITEMS:
         return None
@@ -216,9 +241,12 @@ def build_codebook_delta(
     if prev_nodes and (node_diff / len(prev_nodes)) > MAX_DELTA_RATIO:
         return None
 
+    first_line = (full_compact_text or "").splitlines()[0] if (full_compact_text or "").strip() else ""
+    m_proj = re.search(r"\[([^\[\]]+?)\s+Turn-1 Frozen Codebook Map\]", first_line)
+    proj_name = m_proj.group(1).strip() if m_proj and m_proj.group(1).strip() else "NetArk"
     hdr_meta = f" ({curr_snap['header']})" if curr_snap.get("header") else ""
-    header_line = f"## 🧭 [NetArk Codebook Map · Refresh (Delta: +{n_add}/~{n_mod}/-{n_rem})]{hdr_meta}"
-    return "\n".join([header_line, REFRESH_NOTICE, *n_lines, *m_lines, *s_lines, *g_lines])
+    header_line = f"## 🧭 [{proj_name} Codebook Map · Refresh (Delta: +{n_add}/~{n_mod}/-{n_rem})]{hdr_meta}"
+    return "\n".join([header_line, REFRESH_NOTICE, *d_lines, *n_lines, *m_lines, *s_lines, *g_lines])
 
 
 def empty_agy_state() -> Dict[str, Any]:

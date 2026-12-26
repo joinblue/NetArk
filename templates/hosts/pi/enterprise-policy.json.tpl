@@ -8,7 +8,7 @@
     ".netark/",
     ".agents/",
     ".claude/",
-    ".github/workflows/",
-    "schemas/"
+    ".pi/",
+    ".github/workflows/"
   ]
 }

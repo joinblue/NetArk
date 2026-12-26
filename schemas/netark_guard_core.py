@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import argparse, ast, base64, json, os, re, shlex, sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -20,7 +20,16 @@ from schemas.netark_dlp_core import (  # noqa: E402,F401
 from schemas.read_guard import check_direct_read_guard  # noqa: E402
 from schemas.workspace_placement_guard import check_code_placement, check_web_and_ssrf_guard  # noqa: E402
 
-PROTECTED_CONTROL_PATHS = (".netark/", ".agents/", ".claude/", ".github/workflows/", "schemas/", "scripts/")
+BASE_CONTROL_PATHS = (".netark/", ".agents/", ".claude/", ".pi/", ".github/workflows/")
+PROTECTED_CONTROL_PATHS = (".netark/", ".agents/", ".claude/", ".pi/", ".github/workflows/", "schemas/", "scripts/")
+_NETARK_CORE_CONTROL_FILES = {
+    "schemas/netark_guard_core.py", "schemas/schema_validator.py", "schemas/netark_dlp_core.py",
+    "schemas/workspace_placement_guard.py", "schemas/hook_lifecycle.py", "schemas/read_guard.py",
+    "schemas/ribc_gate.py", "schemas/mcp_tools_core.py", "schemas/code_hygiene_ast.py",
+    "schemas/guard_slots_and_audit.py", "schemas/artifact_header.schema.json", "schemas/context_node.schema.json",
+    "scripts/netark_guard_daemon.py", "scripts/netark_init.py", "scripts/netark_mcp_server.py",
+    "scripts/auto_update_map.py", "scripts/sync_doc_metadata.py", "scripts/build_netark_mcp.py",
+}
 WRITE_TOOLS = {"write", "edit", "write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "multiedit", "replace"}
 SECRET_FILENAME_RE = re.compile(r"^(?:\.env(?!(?:\.example|\.sample|\.template)$)(?:\.[A-Za-z0-9._-]+)?|auth\.json|models-store\.json|.*vault.*\.json|id_rsa|id_ed25519|id_ecdsa|application_default_credentials\.json|\.npmrc|\.pypirc|\.netrc|\.git-credentials|.*\.(?:pem|key|p12|pfx))$", re.I)
 ENV_SECRET_REF_RE = re.compile(r"\$\{?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASS|CRED|ENV)[A-Za-z0-9_]*\}?", re.I)
@@ -163,6 +172,27 @@ def _extract_write_payload(args: Dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+def _resolve_control_plane_prefixes(root_p: Path, rel: str, policy: Dict[str, Any]) -> Tuple[str, ...]:
+    """Scope schemas/ & scripts/ control-plane protection to NetArk repos while keeping core files & custom paths protected."""
+    prefixes: List[str] = list(BASE_CONTROL_PATHS)
+    if any((root_p / "schemas" / f).is_file() for f in ("netark_guard_core.py", "schema_validator.py", "artifact_header.schema.json")):
+        prefixes.append("schemas/")
+    if (root_p / "scripts" / "netark_guard_daemon.py").is_file() or (root_p / "scripts" / "netark_init.py").is_file():
+        prefixes.append("scripts/")
+    raw_prot = policy.get("protected_paths")
+    for item in (raw_prot if isinstance(raw_prot, list) else ()):
+        if not isinstance(item, str):
+            continue
+        norm = re.sub(r"/+", "/", re.sub(r"^(?:\./|/)+", "", item.strip().replace("\\", "/")))
+        if not norm or norm in (".", "..") or ".." in Path(norm).parts:
+            continue
+        if norm.rstrip("/"):
+            prefixes.append(norm)
+    if rel.lower() in _NETARK_CORE_CONTROL_FILES:
+        prefixes.append(rel)
+    return tuple(prefixes)
+
+
 def evaluate_command_and_path(tool_name: str, args: Dict[str, Any], cwd: str = ".") -> Dict[str, Any]:
     tool, safe_args, cwd_str = (tool_name or "").lower(), (args if isinstance(args, dict) else {}), (cwd or ".")
     cmd_str = str(safe_args.get("command") or safe_args.get("CommandLine") or "")
@@ -180,10 +210,11 @@ def evaluate_command_and_path(tool_name: str, args: Dict[str, Any], cwd: str = "
             rel = str(resolved_p).replace("\\", "/")
     if rel and in_workspace and tool in WRITE_TOOLS:
         allow_cp = os.environ.get("NETARK_ALLOW_CONTROL_PLANE") == "1" or os.environ.get("PRISM_ALLOW_CONTROL_PLANE") == "1"
-        raw_prot = policy.get("protected_paths")
-        cp_prefixes = () if allow_cp else PROTECTED_CONTROL_PATHS + tuple(str(p) for p in (raw_prot if isinstance(raw_prot, list) else []) if p)
+        cp_prefixes = () if allow_cp else _resolve_control_plane_prefixes(root_p, rel, policy)
+        rel_low = rel.lower()
         for prefix in cp_prefixes:
-            if rel == prefix.rstrip("/") or rel.startswith(prefix):
+            p_clean = prefix.rstrip("/").lower()
+            if p_clean and (rel_low == p_clean or rel_low.startswith(p_clean + "/")):
                 return {"allowed": False, "code": "SEC-CONTROL-PLANE", "ask_confirmation": True, "reason": f"Mutation of protected control-plane path '{rel}' is blocked."}
         if (place_err := check_code_placement(rel, cwd_str, policy)): return place_err
     if tool in WRITE_TOOLS:

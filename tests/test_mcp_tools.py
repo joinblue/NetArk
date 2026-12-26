@@ -188,6 +188,69 @@ class TestMCPToolsAndAnnotations(unittest.TestCase):
             self.assertTrue(oracle_res["ok"], oracle_res)
             self.assertIsInstance(oracle_res.get("spec_drift_advisory"), dict)
 
+    def test_v327_unified_contract_cjk_query_and_external_namespace(self) -> None:
+        from schemas import schema_validator, topology_graph
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "muse-ticketing"
+            root.mkdir()
+            self.assertEqual(run_closed_mcp_init(str(root), target="agy", lang="zh-TW")["status"], "ok")
+            soul_txt = (root / "memory" / "codex" / "000_SOUL.md").read_text(encoding="utf-8")
+            self.assertIn('"muse-ticketing:Core:Constitution:Governance"', soul_txt)
+            self.assertNotIn('"NetArk:Core:', soul_txt)
+
+            pre = handle_mcp_tool_call(
+                "netark_record",
+                {
+                    "intent": "audit",
+                    "slug": "TICKET_REGRESSION",
+                    "title": "票券回歸清單驗證",
+                    "topic": "Ticketing",
+                    "status": "reviewing",
+                    "keywords": ["票券", "回歸", "攻擊清單"],
+                    "body": "- [FACT] 票券退票併發鎖回歸清單已完成設計。\n",
+                    "mode": "preflight",
+                },
+                str(root),
+            )
+            self.assertTrue(pre["ok"] and pre["status"] == "reviewing", pre)
+            self.assertEqual(pre["facet_tags"], ["muse-ticketing:Ticketing:Audit:Official"])
+
+            wr = handle_mcp_tool_call("netark_record", {"mode": "write", "preflight_token": pre["preflight_token"]}, str(root))
+            self.assertTrue(wr["ok"] and wr["status"] == "reviewing", wr)
+            fm, _ = topology_graph.parse_markdown_frontmatter(root / wr["target_path"])
+            self.assertEqual(fm["context_index"]["keywords"], ["票券", "回歸", "攻擊清單"])
+
+            # CJK keyword (not in title), multi-term CJK, zero-padded code, and facet prefix queries
+            for q in ("攻擊清單", "票券 攻擊清單", "muse-ticketing:Ticketing", "700.01"):
+                qr = handle_mcp_tool_call("netark_query", {"query": q}, str(root))
+                self.assertTrue(qr.get("found"), (q, qr))
+
+            # AS-01 official verified block & non-ASCII topic fail-fast
+            bad_as01 = handle_mcp_tool_call(
+                "netark_record",
+                {"intent": "audit", "title": "Bypass", "status": "verified", "body": "- [FACT] x\n", "mode": "write"},
+                str(root),
+            )
+            self.assertFalse(bad_as01["ok"])
+            self.assertTrue(any("AS-01" in e for e in bad_as01.get("errors", [])), bad_as01)
+            bad_topic = handle_mcp_tool_call(
+                "netark_record",
+                {"intent": "note", "title": "Bad Topic", "topic": "票券系統", "body": "- [FACT] x\n", "mode": "preflight"},
+                str(root),
+            )
+            self.assertFalse(bad_topic["ok"])
+
+            # Zero-dep schema fallback catches invalid status/facet_tags/null even without jsonschema
+            orig_js = schema_validator.jsonschema
+            try:
+                schema_validator.jsonschema = None
+                schema = json.loads((ROOT / "schemas" / "context_node.schema.json").read_text(encoding="utf-8"))
+                errs = schema_validator.validate_against_schema({"artifact_type": None, "status": "bogus", "context_index": {"facet_tags": ["bad"], "keywords": []}}, schema, "Ctx")
+                self.assertTrue(any("artifact_type" in e for e in errs) and any("status" in e for e in errs), errs)
+            finally:
+                schema_validator.jsonschema = orig_js
+
 
 if __name__ == "__main__":
     unittest.main()

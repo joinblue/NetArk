@@ -198,6 +198,28 @@ def _build_310_topic_directory(
     return folded_310, "310_wiki: " + " | ".join(parts)
 
 
+def _load_sticky_codebook_ids(project_root: Path) -> Tuple[Dict[str, str], int, Dict[str, str], int]:
+    """Load prior sticky C<n>/D<n> maps and monotonic counters from CONTEXT_INDEX.json (fail-safe)."""
+    idx_path = project_root / "memory" / "index" / "CONTEXT_INDEX.json"
+    if not idx_path.is_file(): return {}, 0, {}, 0
+    try: cb = json.loads(idx_path.read_text(encoding="utf-8")).get("codebook_map")
+    except Exception: return {}, 0, {}, 0
+    if not isinstance(cb, dict): return {}, 0, {}, 0
+    def _parse(raw: Any, pfx: str, cap: int, raw_next: Any) -> Tuple[Dict[str, str], int]:
+        inv, nums = {}, []
+        for code, val in (raw.items() if isinstance(raw, dict) else ()):
+            if not isinstance(code, str) or not isinstance(val, str) or not val.strip(): continue
+            if not (m := re.fullmatch(rf"{pfx}(\d+)", code)) or (n := int(m.group(1))) >= cap or code != f"{pfx}{n}": continue
+            if (norm := val.strip().replace("\\", "/")) not in inv:
+                inv[norm] = code; nums.append(n)
+        if isinstance(raw_next, int) and not isinstance(raw_next, bool) and 0 <= raw_next <= cap:
+            nums.append(raw_next - 1)
+        return inv, max(nums, default=-1) + 1
+    p2c, nc = _parse(cb.get("scripts"), "C", 1_000_000, cb.get("next_script_id"))
+    d2d, nd = _parse(cb.get("dirs"), "D", 10_000, cb.get("next_dir_id"))
+    return p2c, nc, d2d, nd
+
+
 def compile_codebook_map(  # noqa: god-function
     project_root: Path, entries: List[Dict[str, Any]], intel_map: Dict[str, Dict[str, Any]]
 ) -> Dict[str, Any]:
@@ -211,36 +233,41 @@ def compile_codebook_map(  # noqa: god-function
     canonical_dirs = [("M", "memory/"), ("C", "memory/codex/"), ("E", "memory/episodic/"), ("P", "memory/specs/"), ("W", "memory/wiki/"), ("A", "memory/audits/"), ("H", "schemas/"), ("S", "scripts/"), ("J", "projects/"), ("X", f"{brain_rel}/extensions/"), ("XS", f"{brain_rel}/extensions/subagent/")]
     dir_to_code, code_to_dir = {p: c for c, p in canonical_dirs}, {c: p for c, p in canonical_dirs}
     used_dir_codes: List[str] = ["J"] if (project_root / "projects").is_dir() else []
-    dyn_dir_counter = 0
+    prev_path_to_c, next_c, prev_dir_to_d, next_d = _load_sticky_codebook_ids(project_root)
 
     def _register_dir(file_rel: str) -> Tuple[str, str]:
-        nonlocal dyn_dir_counter
+        nonlocal next_d
         parent = str(Path(file_rel).parent).replace("\\", "/")
         dir_prefix = "./" if parent in ("", ".") else (parent.rstrip("/") + "/")
         if dir_prefix not in dir_to_code:
-            while f"D{dyn_dir_counter}" in code_to_dir:
-                dyn_dir_counter += 1
-            dcode = f"D{dyn_dir_counter}"
-            dyn_dir_counter += 1
+            if (sticky := prev_dir_to_d.get(dir_prefix)) and sticky not in code_to_dir:
+                dcode = sticky
+            else:
+                while f"D{next_d}" in code_to_dir: next_d += 1
+                dcode, next_d = f"D{next_d}", next_d + 1
             dir_to_code[dir_prefix], code_to_dir[dcode] = dcode, dir_prefix
         dcode = dir_to_code[dir_prefix]
-        if dcode not in used_dir_codes:
-            used_dir_codes.append(dcode)
+        if dcode not in used_dir_codes: used_dir_codes.append(dcode)
         return dcode, Path(file_rel).name
 
     priority_order = ["schemas/schema_validator.py", "schemas/netark_guard_core.py", "schemas/code_hygiene_ast.py", "schemas/codebook_compiler.py", "schemas/topology_graph.py", "schemas/doc_initializer.py", "scripts/auto_update_map.py", "scripts/netark_guard_daemon.py", "scripts/netark_init.py", "scripts/sync_doc_metadata.py", f"{brain_rel}/extensions/epistemic-gate.ts", "schemas/workspace_placement_guard.py", "schemas/hook_lifecycle.py", "schemas/ribc_gate.py"]
     governed_set = {aff.strip().replace("\\", "/") for e in active_entries for aff in (e.get("affected_paths") or []) + (e.get("stub_paths") or []) if isinstance(aff, str) and aff.strip()}
     ordered_scripts = [p for p in priority_order if p in intel_map] + [p for p in sorted(intel_map.keys()) if p not in priority_order]
     selected_scripts, cluster_entries = _select_codebook_scripts(tier, ordered_scripts, governed_set, priority_order)
-    for e in active_entries:
-        _register_dir(str(e.get("path") or ""))
-    for sp in selected_scripts:
-        _register_dir(sp)
+    for e in active_entries: _register_dir(str(e.get("path") or ""))
+    for sp in selected_scripts: _register_dir(sp)
 
-    script_to_code, reverse_lookup, c_tokens = {}, {}, []
-    for idx, sp in enumerate(selected_scripts):
-        ccode = f"C{idx}"
-        script_to_code[sp] = ccode
+    script_to_code, used_c, reverse_lookup, c_tokens = {}, set(), {}, []
+    for sp in selected_scripts:
+        if (sticky := prev_path_to_c.get(sp)) and sticky not in used_c:
+            script_to_code[sp] = sticky; used_c.add(sticky)
+    for sp in selected_scripts:
+        if sp not in script_to_code:
+            while f"C{next_c}" in used_c: next_c += 1
+            script_to_code[sp] = f"C{next_c}"; used_c.add(f"C{next_c}"); next_c += 1
+    selected_scripts = sorted(selected_scripts, key=lambda sp: int(script_to_code[sp][1:]))
+    for sp in selected_scripts:
+        ccode = script_to_code[sp]
         dcode, fname = _register_dir(sp)
         info = intel_map.get(sp, {})
         total_lines = info.get("total_lines", 1)
@@ -249,7 +276,8 @@ def compile_codebook_map(  # noqa: god-function
     c_tokens.extend(cluster_entries)
 
     canonical_order_keys = [c for c, _ in canonical_dirs]
-    sorted_dir_codes = [c for c in canonical_order_keys if c in used_dir_codes] + [c for c in used_dir_codes if c not in canonical_order_keys]
+    dyn_dir_codes = sorted((c for c in used_dir_codes if c not in canonical_order_keys), key=lambda c: int(c[1:]) if c.startswith("D") and c[1:].isdigit() else 10**9)
+    sorted_dir_codes = [c for c in canonical_order_keys if c in used_dir_codes] + dyn_dir_codes
     for dcode in sorted_dir_codes:
         reverse_lookup[dcode] = {"kind": "dir", "code": dcode, "path": code_to_dir[dcode]}
 
@@ -276,7 +304,7 @@ def compile_codebook_map(  # noqa: god-function
                 dag_edges.append(f"{ncode} < {','.join(dep_codes)}")
             if gov_c_codes:
                 syn_edges.append(f"{ncode} => {','.join(gov_c_codes)}")
-        node_meta = {"kind": "node", "code": ncode, "node_id": nid, "node_key": nkey, "status": status, "path": npath, "artifact_type": e.get("artifact_type") or e.get("type") or "", "domain_code": str(e.get("domain_code") or ""), "subdomain": e.get("subdomain"), "topic": topic, "context_pin": str(e.get("context_pin") or "auto"), "parent_blueprint": e.get("parent_blueprint"), "shard_modules": e.get("shard_modules") or [], "stub_paths": e.get("stub_paths") or [], "folded": is_folded, "summary_1line": summary, "depends_on": e.get("depends_on") or [], "governed_scripts": gov_c_codes, "affected_paths": e.get("affected_paths") or []}
+        node_meta = {"kind": "node", "code": ncode, "node_id": nid, "node_key": nkey, "status": status, "path": npath, "artifact_type": e.get("artifact_type") or e.get("type") or "", "domain_code": str(e.get("domain_code") or ""), "subdomain": e.get("subdomain"), "topic": topic, "facet_tags": e.get("facet_tags") or [], "keywords": e.get("keywords") or [], "context_pin": str(e.get("context_pin") or "auto"), "parent_blueprint": e.get("parent_blueprint"), "shard_modules": e.get("shard_modules") or [], "stub_paths": e.get("stub_paths") or [], "folded": is_folded, "summary_1line": summary, "depends_on": e.get("depends_on") or [], "governed_scripts": gov_c_codes, "affected_paths": e.get("affected_paths") or []}
         reverse_lookup[ncode] = reverse_lookup[nkey] = node_meta
         if nid:
             reverse_lookup[nid] = node_meta
@@ -298,17 +326,14 @@ def compile_codebook_map(  # noqa: god-function
     compact_text = "\n".join([
         f"## 🧭 [{project_root.name} Turn-1 Frozen Codebook Map] (Nodes: {total_nodes} | Scripts: {len(selected_scripts)} | Tier: {tier})",
         f"@D (Dirs): {' '.join(d_line_tokens)}",
-        "@R (Write Route): 業務專案程式碼->J(projects/<project_id>/{src,scripts,tests,configs}/) | 開架知識庫(領域百科wiki/操作指南sop/詞彙表glossary/討論與備忘錄note)->W(memory/wiki/)[310-499,免雙審自動補標頭] | 抓蟲/修復藍帖->A(memory/audits/)[type:audit] | 已拍板新規格->P(memory/specs/)[type:spec] | 活躍工單->M:LEDGER.md | 臨時草稿->scratch/ (未定案嚴禁建spec；修Bug嚴禁塗改舊藍圖) | 生命週期: draft(規劃/施工中) -> verified(實測通過定稿) -> archived(討論筆記已收斂升級封存，保留 depends_on 脈絡但過濾 @M 視野) / deprecated(路線廢棄)",
+        "@R (Write Route): 業務專案程式碼->J(projects/<project_id>/{src,scripts,tests,configs}/) | 開架知識庫(領域百科wiki/操作指南sop/詞彙表glossary/討論與備忘錄note)->W(memory/wiki/)[310-499,免雙審自動補標頭] | 抓蟲/修復藍帖->A(memory/audits/)[type:audit] | 已拍板新規格->P(memory/specs/)[type:spec] | 活躍工單->M:LEDGER.md | 臨時草稿->scratch/ (未定案嚴禁建spec；修Bug嚴禁塗改舊藍圖) | 生命週期: draft -> reviewing -> stub_ready -> verified -> archived(已收斂封存，保留 depends_on 脈絡但過濾 @M 視野) / deprecated(路線廢棄)",
         "@M (Nodes):", *(m_rows if m_rows else ["  (none)"]), "@C (Scripts):", *(c_rows if c_rows else ["  (none)"]),
         "@G (Topology Graph — DAG / Governance Synapses / Code AST Imports):", *g_lines,
         '💡 [Lookup Rule]: `<` 表示 depends_on，`=>` 表示記憶管轄腳本，`->` 表示程式碼 AST 引用；地圖含縮寫簡稱與折疊節點且不含章節／函式行號，凡需定位未知／折疊路徑、章節或函式行號（嚴禁猜檔名或整讀 >200 行檔案），或查詢 status:reviewing | status:draft | 310:draft | <Topic>，請先呼叫 netark_query(query=...) 再做局部行號讀取；寫改記憶檔呼叫 netark_record(intent, title, body, mode=\'preflight\'|\'write\', target_path?)；盤點交接軌／驗收／狀態呼叫 netark_guard(action=\'handover\'|\'oracle\'|\'status\'|\'setup\')，嚴禁整讀 CONTEXT_MAP.md (\'## 2.\' 之後)（CLI 備援：`python3 scripts/auto_update_map.py --query "200"`）。',
     ])
     raw_uncompressed_est = sum(len(str(e.get("path", ""))) * 3 + len(str(e.get("summary_1line", ""))) + len(json.dumps(e, ensure_ascii=False)) for e in active_entries) + sum(len(sp) * 4 + len(json.dumps(intel_map.get(sp, {}), ensure_ascii=False)) for sp in selected_scripts)
     saved_pct = round((1.0 - (len(compact_text) / max(raw_uncompressed_est, len(compact_text) + 1))) * 100.0, 1)
-    return {"tier": tier, "total_nodes": total_nodes, "total_scripts": len(selected_scripts), "raw_char_estimate": raw_uncompressed_est, "compact_char_count": len(compact_text), "compression_ratio_pct": saved_pct, "dirs": {dc: code_to_dir[dc] for dc in sorted_dir_codes}, "scripts": {script_to_code[sp]: sp for sp in selected_scripts}, "active_topics": dict(sorted(active_topics.items())), "compact_text": compact_text, "reverse_lookup": reverse_lookup}
-
-
-build_codebook_map = compile_codebook_map
+    return {"tier": tier, "total_nodes": total_nodes, "total_scripts": len(selected_scripts), "raw_char_estimate": raw_uncompressed_est, "compact_char_count": len(compact_text), "compression_ratio_pct": saved_pct, "dirs": {dc: code_to_dir[dc] for dc in sorted_dir_codes}, "scripts": {script_to_code[sp]: sp for sp in selected_scripts}, "next_script_id": next_c, "next_dir_id": next_d, "active_topics": dict(sorted(active_topics.items())), "compact_text": compact_text, "reverse_lookup": reverse_lookup}
 
 
 def _append_registry_section(lines: List[str], heading: str, items: List[Dict[str, Any]], tbl_hdr: str) -> None:
@@ -363,11 +388,10 @@ def render_context_map(project_root: Path, index: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-render_context_map_md = render_context_map
-
-
 def render_private_context_map(project_root: Path, private_index: Dict[str, Any]) -> str:
     return render_context_map(project_root, private_index).replace(f"# 🗺️ {project_root.name} × NetArk Context Registry & Topology Map (CONTEXT_MAP.md)", f"# 🔒 {project_root.name} × NetArk Private Context Registry & Topology Map (memory/private/CONTEXT_MAP.md)", 1)
 
 
+build_codebook_map = compile_codebook_map
+render_context_map_md = render_context_map
 render_private_context_map_md = render_private_context_map
