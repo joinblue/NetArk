@@ -54,6 +54,10 @@ class TestGuardHooks(unittest.TestCase):
                 self.assertEqual(verdict.get("decision"), "deny", (tool_name, verdict))
                 self.assertIn(expected_code, verdict.get("reason", ""), verdict)
 
+            cp_verdict = _run_agy_hook(tmp, "edit_file", {"Path": ".agents/hooks.json", "Target": "a", "Replacement": "b"})
+            self.assertEqual(cp_verdict.get("decision"), "force_ask", cp_verdict)
+            self.assertIn("SEC-CONTROL-PLANE", cp_verdict.get("reason", ""), cp_verdict)
+
     def test_closed_core_memory_write_alignment(self) -> None:
         valid_fm = '---\nnode_id: "MEM-2026-0008"\n---\n# Core Ledger\n'
         with tempfile.TemporaryDirectory() as tmp:

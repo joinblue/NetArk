@@ -1,6 +1,17 @@
 {
   "$schema": "https://netark.local/schemas/taxonomy.schema.json",
   "version": "1.0.0",
+  "_usage": {
+    "editable_by_agent": true,
+    "reserved_system_anchors": ["000", "100", "200", "900", "910"],
+    "custom_business_range": "300-899 (adding codes, renaming label/title, or declaring 'topics' automatically enables Turn-1 @T injection & [AS-07] enforcement; netark-mcp init --update never overwrites this file)",
+    "domain_fields": {
+      "label": "Short 4-24 char display name shown in Turn-1 @T (preferred over verbose title)",
+      "title": "Human-readable full description",
+      "topics": "Optional string[] of context_index.topic values bound to this domain (multiple domains may share a topic; enforced by [AS-07 Topic-Domain Mismatch] on write & oracle health diagnostics)",
+      "track_default": "'official' (blueprint/spec/audit) | 'wiki' (note/sop/wiki/glossary) | 'both' (recommended for unified domains; mismatches emit non-blocking [TaxonomyTrackCheck] warning)"
+    }
+  },
   "domains": {
     "000": {
       "title": "Core Constitution & Soul (核心憲法與靈魂)",

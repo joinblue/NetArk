@@ -133,8 +133,11 @@ Instead of flooding every prompt with raw Markdown specs and source files, `Sess
   <img src="docs/assets/demo-token-compression.png" width="100%" alt="NetArk Turn-1 Token Compression Comparison (-95.7%)">
 </p>
 
-### 3. Stub-First Governance Lifecycle & Spec ↔ Code Alignment
-Tracks every change from `draft` ➔ `reviewing` ➔ `stub_ready` ➔ `verified` ➔ `archived`. `STUB-FIRST-GATE`, `SPEC-AST-SYNC-GATE`, and `netark_guard(action="oracle")` (`spec_drift_advisory`) prevent agents from inventing modules without an approved spec or silently drifting from declared AST symbols.
+### 3. Stub-First Governance, Custom `TAXONOMY.json` & Headless `oracle` CLI
+Tracks every change from `draft` ➔ `reviewing` ➔ `stub_ready` ➔ `verified` ➔ `archived`. `STUB-FIRST-GATE`, `SPEC-AST-SYNC-GATE`, and `netark_guard(action="oracle")` (`spec_drift_advisory` + `memory_health_advisory`) prevent agents from inventing modules without an approved spec, silently drifting from AST symbols, or dumping notes into `310/320`.
+
+- **Self-Managed Project Taxonomy (`memory/index/TAXONOMY.json`)**: Keep `000/100/200/900/910` as reserved system anchors and customize `300–899` directly (agents may edit it with `edit_file`; `init --update` never overwrites it). Each domain supports `"label"` (short 4–24 char Turn-1 `@T` name), optional `"topics": [...]` (binds `context_index.topic` to allowed domain codes; enforced by `[AS-07 Topic-Domain Mismatch]` & `oracle`), and `"track_default": "official" | "wiki" | "both"` (mismatches emit non-blocking `[TaxonomyTrackCheck]`).
+- **Headless CI Oracle**: Run `netark-mcp oracle --cwd . --changed-only --json` in CI or zero-`.py` repos for schema, DAG, duplicate `node_id`, and memory-health checks.
 
 <p align="center">
   <img src="docs/assets/demo-dashboard-preview.png" width="100%" alt="NetArk Causal Topology & Governance State Dashboard">
@@ -155,7 +158,7 @@ netark-mcp dashboard --cwd . --port 8765
 | Tool | Purpose | Key Inputs |
 | :--- | :--- | :--- |
 | **`netark_query`** | O(1) codebook lookup & 1-hop AST/DAG neighbor resolution | `query`, `project_id` *(optional)* |
-| **`netark_record`** | Schema-validated memory authoring (`preflight` dry-run or atomic `write`) | `intent`, `title`, `body`, `mode` (`preflight` \| `write`), `affected_paths`, `parent_blueprint` |
+| **`netark_record`** | Schema-validated memory authoring (`preflight` dry-run or atomic `write`) | `intent`, `title`, `body`, `mode` (`preflight` \| `write`), `domain_code` *(required on custom `@T`)*, `topic`, `affected_paths`, `parent_blueprint` |
 | **`netark_guard`** | Policy health check, full-repo DAG oracle, handover audit, or Hook contract | `action` (`status` \| `oracle` \| `handover` \| `setup`) |
 
 ---

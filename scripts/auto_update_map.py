@@ -12,7 +12,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 for _p in (Path(__file__).resolve().parent.parent, Path(__file__).resolve().parent.parent / "schemas"):
     if str(_p) not in sys.path:
@@ -31,7 +31,8 @@ DEFAULT_DOMAIN_LAYERS = {
     "000": "000 核心憲法與認知規範 (Core Constitution & Epistemic Rules)", "100": "100 安全邊界與工作區護欄 (Workspace Boundary & Security Guard)",
     "200": "200 架構決策與跨模型審查 (Architecture Decisions & Cross-Review)", "300": "300 核心領域邏輯與模組 (Core Domain Modules)",
     "310": "310 知識庫 Wiki 與圖譜筆記 (Library Wiki & Knowledge Graph Notes)", "320": "320 領域工作流程與標準作業程序 (Domain Workflows & SOPs)",
-    "330": "330 領域詞彙表與本體庫 (Domain Glossaries & Ontologies)", "400": "400 工具鏈、Hooks 與擴充套件 (Tools, Hooks & Extensions)",
+    "330": "330 領域詞彙表與本體庫 (Domain Glossaries & Ontologies)", "340": "340 代碼品質與反模式標籤庫 (Code Quality & Anti-Pattern Registry)",
+    "400": "400 工具鏈、Hooks 與擴充套件 (Tools, Hooks & Extensions)",
     "500": "500 動態模型路由與子代理編排 (Model Routing & Subagents)", "510": "510 模型池與路由策略 (Model Pool & Routing Strategy)",
     "600": "600 驗證斷言、測試與安全稽核 (Verification Oracles & Audits)", "700": "700 可攜式部署與容器封裝 (Portable Brain & Containerization)",
     "800": "800 外部規格與參考文獻 (External Specs & References)",
@@ -285,14 +286,14 @@ def _compile_index_subset(  # noqa: god-function
     }
 
 
-def build_public_and_private_indices(project_root: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def build_public_and_private_indices(project_root: Path, *, read_only: bool = False) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     memory_dir = project_root / "memory"
     if not memory_dir.exists():
         empty = _compile_index_subset(project_root, [], {}, {}, [], include_code_intel=True)
         return empty, _compile_index_subset(project_root, [], {}, {}, [], include_code_intel=False)
 
     md_files = sorted(p for p in memory_dir.rglob("*.md") if p.name != "CONTEXT_MAP.md")
-    healed_links = heal_dead_links(project_root, md_files)
+    healed_links = [] if read_only else heal_dead_links(project_root, md_files)
     all_nodes_fm, key_to_id, public_files, private_files = {}, {}, [], []
     for md_path in md_files:
         rel_md = str(md_path.relative_to(project_root)).replace("\\", "/")
@@ -326,51 +327,123 @@ def verify_no_plaintext_secrets_before_index_write(project_root: Path, index: Di
         raise RuntimeError(f"[G-05 SEC-HANDOVER-SECRET] Blocked index compilation: detected plaintext secret ({h_findings[0]['type']}) in memory/episodic/HANDOVER.md.")
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _load_existing_json_dict(path: Path) -> Optional[Dict[str, Any]]:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _preserve_generated_at_if_equal(existing: Optional[Dict[str, Any]], fresh: Dict[str, Any]) -> bool:
+    if not isinstance(existing, dict) or not isinstance(existing.get("generated_at"), str):
+        return False
+    if {k: v for k, v in existing.items() if k != "generated_at"} != {k: v for k, v in fresh.items() if k != "generated_at"}:
+        return False
+    fresh["generated_at"] = existing["generated_at"]
+    return True
+
+
+def _file_text_differs(path: Path, expected: str) -> bool:
+    if not path.is_file():
+        return True
+    try:
+        return path.read_text(encoding="utf-8") != expected
+    except OSError:
+        return True
+
+
+def write_compiled_indices_idempotent(
+    project_root: Path,
+    index: Dict[str, Any],
+    private_index: Dict[str, Any],
+    *,
+    check_only: bool = False,
+    render_public: Callable[[Path, Dict[str, Any]], str] = render_context_map,
+    render_private: Callable[[Path, Dict[str, Any]], str] = render_private_context_map,
+) -> Dict[str, Any]:
+    """Persist CONTEXT_INDEX/CONTEXT_MAP idempotently (preserving generated_at & mtime on no-op) or check drift read-only."""
+    idx_path, map_path = project_root / "memory" / "index" / "CONTEXT_INDEX.json", project_root / "memory" / "codex" / "CONTEXT_MAP.md"
+    priv_idx_path, priv_map_path = project_root / "memory" / "index" / "PRIVATE_INDEX.json", project_root / "memory" / "private" / "CONTEXT_MAP.md"
+    has_priv = private_index.get("total_nodes", 0) > 0
+    pub_payload = {**index, "healed_links": []}
+    priv_payload = {**private_index, "healed_links": []}
+    if _preserve_generated_at_if_equal(_load_existing_json_dict(idx_path), pub_payload):
+        index["generated_at"] = pub_payload["generated_at"]
+    if has_priv and _preserve_generated_at_if_equal(_load_existing_json_dict(priv_idx_path), priv_payload):
+        private_index["generated_at"] = priv_payload["generated_at"]
+    # Render before writing anything so render errors never corrupt existing CONTEXT_INDEX.json
+    pub_map = render_public(project_root, pub_payload)
+    priv_map = render_private(project_root, priv_payload) if has_priv else ""
+    targets: List[Tuple[Path, str]] = [(idx_path, json.dumps(pub_payload, ensure_ascii=False, indent=2) + "\n"), (map_path, pub_map)]
+    if has_priv:
+        targets.extend([(priv_idx_path, json.dumps(priv_payload, ensure_ascii=False, indent=2) + "\n"), (priv_map_path, priv_map)])
+    drifted = [str(p.relative_to(project_root)).replace("\\", "/") for p, txt in targets if _file_text_differs(p, txt)]
+    stale_priv = [p for p in (priv_idx_path, priv_map_path) if not has_priv and p.exists()]
+    drifted.extend(str(p.relative_to(project_root)).replace("\\", "/") for p in stale_priv)
+    written: List[str] = []
+    if not check_only:
+        for p, txt in targets:
+            if _file_text_differs(p, txt):
+                _atomic_write_text(p, txt)
+                written.append(str(p.relative_to(project_root)).replace("\\", "/"))
+        for p in stale_priv:
+            p.unlink(missing_ok=True)
+    return {
+        "ok": len(drifted) == 0, "drifted": drifted, "written": written,
+        "total_nodes": index["total_nodes"], "private_nodes": private_index.get("total_nodes", 0),
+        "map_path": "memory/codex/CONTEXT_MAP.md",
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Compile NetArk Context Index & @D/@C/@G Codebook Map.")
     parser.add_argument("--project-root", default=None, help="Target project root directory")
     parser.add_argument("--print-codebook", action="store_true", help="Print compiled @D/@C/@G codebook_map to stdout")
     parser.add_argument("--query", default=None, help="O(1) query codebook reverse_lookup & 1-hop neighbors")
+    parser.add_argument("--check", action="store_true", help="Read-only drift check (exit 0 if up-to-date, 1 if drifted)")
     args = parser.parse_args()
 
     project_root = Path(args.project_root).resolve() if args.project_root else Path(__file__).resolve().parent.parent
     if args.query is not None:
         print(json.dumps(query_codebook_entry(project_root, args.query), ensure_ascii=False, indent=2))
         return 0
-    if str(_repo_root := Path(__file__).resolve().parent.parent) not in sys.path:
-        sys.path.insert(0, str(_repo_root))
-    from scripts.sync_doc_metadata import sync_auto_ledger  # type: ignore
-    sync_auto_ledger(project_root)
-    index, private_index = build_public_and_private_indices(project_root)
+    if not args.check:
+        if str(_repo_root := Path(__file__).resolve().parent.parent) not in sys.path:
+            sys.path.insert(0, str(_repo_root))
+        from scripts.sync_doc_metadata import sync_auto_ledger  # type: ignore
+        sync_auto_ledger(project_root)
+    index, private_index = build_public_and_private_indices(project_root, read_only=args.check)
     try:
         verify_no_plaintext_secrets_before_index_write(project_root, index)
     except RuntimeError as err:
         print(f"❌ {err}", file=sys.stderr)
         return 1
 
-    index_path = project_root / "memory" / "index" / "CONTEXT_INDEX.json"
-    index_path.parent.mkdir(parents=True, exist_ok=True)
-    index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-    private_index_path = project_root / "memory" / "index" / "PRIVATE_INDEX.json"
-    private_map_path = project_root / "memory" / "private" / "CONTEXT_MAP.md"
-    if private_index.get("total_nodes", 0) > 0:
-        private_index_path.write_text(json.dumps(private_index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        private_map_path.parent.mkdir(parents=True, exist_ok=True)
-        private_map_path.write_text(render_private_context_map(project_root, private_index), encoding="utf-8")
-    else:
-        for p in (private_index_path, private_map_path): p.unlink(missing_ok=True)
-
-    map_path = project_root / "memory" / "codex" / "CONTEXT_MAP.md"
-    map_path.parent.mkdir(parents=True, exist_ok=True)
-    map_path.write_text(render_context_map(project_root, index), encoding="utf-8")
+    res = write_compiled_indices_idempotent(project_root, index, private_index, check_only=args.check)
+    if args.check:
+        if res["ok"]:
+            print(f"✅ CONTEXT_INDEX.json and CONTEXT_MAP.md are up-to-date ({index['total_nodes']} public nodes).")
+            return 0
+        print(f"❌ Context index/map drift detected: {', '.join(res['drifted'])}", file=sys.stderr)
+        return 1
 
     if (healed := index.get("healed_links", []) + private_index.get("healed_links", [])):
         print(f"🩹 Auto-healed {len(healed)} broken relative Markdown link(s): {healed}")
     cb = index.get("codebook_map", {})
-    print(f"✅ Compiled CONTEXT_INDEX.json ({index['total_nodes']} public nodes, {cb.get('total_scripts', 0)} scripts, Tier={cb.get('tier', 'L1-Full')}, Compression={cb.get('compression_ratio_pct', 0.0)}%) -> {index_path}")
+    idx_path, map_path = project_root / "memory" / "index" / "CONTEXT_INDEX.json", project_root / "memory" / "codex" / "CONTEXT_MAP.md"
+    print(f"✅ Compiled CONTEXT_INDEX.json ({index['total_nodes']} public nodes, {cb.get('total_scripts', 0)} scripts, Tier={cb.get('tier', 'L1-Full')}, Compression={cb.get('compression_ratio_pct', 0.0)}%) -> {idx_path}")
     if private_index.get("total_nodes", 0) > 0:
-        print(f"🔒 Compiled PRIVATE_INDEX.json ({private_index['total_nodes']} private nodes, git-ignored) -> {private_index_path}\n🔒 Rendered Private CONTEXT_MAP.md -> {private_map_path}")
+        print(f"🔒 Compiled PRIVATE_INDEX.json ({private_index['total_nodes']} private nodes, git-ignored) -> {project_root / 'memory' / 'index' / 'PRIVATE_INDEX.json'}\n🔒 Rendered Private CONTEXT_MAP.md -> {project_root / 'memory' / 'private' / 'CONTEXT_MAP.md'}")
     print(f"✅ Rendered CONTEXT_MAP.md -> {map_path}")
     if args.print_codebook and cb.get("compact_text"):
         print("\n" + cb["compact_text"])

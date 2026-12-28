@@ -15,7 +15,7 @@
 ## 2. 記憶治理生命週期、三大 MCP 工具與 Turn-1 代號地圖
 
 1. **三區記憶分流與 5 階段治理生命週期**：
-   - **分區邊界**：公開公文區 `memory/{codex,specs}/` (`000`–`699`)、開架雙向圖書館 `memory/wiki/` (`310`–`499`，`[[wikilink]]`)、私有專案區 `memory/private/specs/` (`900`–`999`)、暫存區 `scratch/`（專案根目錄僅允許 `README*.md` 與 `AGENTS.md`）。
+   - **分區邊界與 `TAXONOMY.json` 維護**：公開公文區 `memory/{codex,specs}/`、審計藍帖 `memory/audits/`、開架圖書館 `memory/wiki/`（`[[wikilink]]`）、私有專案區 `memory/private/`、暫存區 `scratch/`（專案根目錄僅允許 `README*.md` 與 `AGENTS.md`）。系統保留 `000/100/200/900/910`，專案可由 Agent 直接編輯 `memory/index/TAXONOMY.json` 自訂 `300–899` 號段（支援短名 `"label"`、選填 `"topics": [...]` 主題綁定與 `"track_default": "official"|"wiki"|"both"`），啟用後新建記憶節點須顯式傳入 `domain_code`。
    - **5 階段生命週期**：`note (draft ➔ reviewing) ➔ blueprint (reviewing ➔ stub_ready ➔ verified) ➔ shard spec (draft/reviewing + planned stub_paths ➔ stub 空殼 + 負向矩陣與紅燈負向測試 ➔ stub_ready ➔ 完整程式碼 ➔ 獨立 Challenger 審查 ➔ verified)`（複雜規格須填 `parent_blueprint` 與 `stub_paths`）。
 2. **三大 MCP 工具 (`netark_query`, `netark_record`, `netark_guard`) 與認知誠實**：
    - **Turn-1 `@D/@C/@G` 查詢**：開局自動凍結注入 `@D/@C/@G` 與 `HANDOVER.md` 快照；請呼叫 `netark_query(query="C1")` 或 `netark_query(query="100")` 反查路徑、規格與 AST 函數座標，避免首輪盲目 `ls`/`find`。

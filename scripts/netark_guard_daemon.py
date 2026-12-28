@@ -134,7 +134,7 @@ def _run_hook_mode(host: str, default_cwd: str) -> int:
         is_ask = (is_ctrl and os.environ.get("NETARK_STRICT_DENY_CONTROL_PLANE") != "1") or (not is_ctrl and bool(verdict.get("ask_confirmation")))
         if is_ask:
             if host == "agy":
-                print(json.dumps({"decision": "ask", "reason": msg}, ensure_ascii=False))
+                print(json.dumps({"decision": "force_ask", "reason": msg}, ensure_ascii=False))
                 return 0
             if host == "claude":
                 print(json.dumps({"permissionDecision": "ask", "message": msg}, ensure_ascii=False))

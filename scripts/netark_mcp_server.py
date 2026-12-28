@@ -24,13 +24,13 @@ from scripts.netark_guard_daemon import (  # noqa: E402
 )
 from scripts.sync_doc_metadata import sync_governed_markdown  # noqa: E402
 
-NETARK_VERSION = "3.2.7"
+NETARK_VERSION = "3.2.8"
 
 MCP_SERVER_INSTRUCTIONS = (
     "NetArk is a Hook-first governance & memory harness: security, AST, RIBC, and handover checks run automatically via `netark-mcp hook`. "
     "Use these 3 MCP tools for memory & verification (NEVER whole-read `memory/codex/CONTEXT_MAP.md` past '## 2.'): "
     '(1) `netark_query(query="status:reviewing"|"status:draft"|"310:draft"|"<Topic>"|"kw1 kw2")` BEFORE reading/editing to resolve @D/@C/@G codes, status buckets, specs, topics, CJK/ASCII keywords, facet_tags, or 1-hop AST impact; '
-    "(2) `netark_record(intent, title, body, mode='preflight'|'write', status?, topic?, keywords?, facet_tags?, target_path?, preflight_token?)` for `memory/**/*.md` writes (commit passing preflight via `mode='write'` + `preflight_token` without resending body, or `edit_file` on existing `memory/**/*.md` in closed mode with PostToolUse sync); "
+    "(2) `netark_record(intent, title, body, mode='preflight'|'write', domain_code?, status?, topic?, keywords?, facet_tags?, target_path?, preflight_token?)` for `memory/**/*.md` writes (commit passing preflight via `mode='write'` + `preflight_token` without resending body, or `edit_file` on existing `memory/**/*.md` in closed mode with PostToolUse sync); "
     '(3) `netark_guard(action="handover")` for session tracks/objective before memory triage, `oracle` for full-repo schema+DAG validation, `status` for policy status, '
     "or `setup` for the universal Hook CLI contract to wire hooks on any host (AGY, Claude, Pi .ts, Cursor, etc.)."
 )
@@ -308,8 +308,19 @@ def _run_dashboard_subcommand(argv: List[str]) -> int:
     return int(run_server(host=args.host, port=args.port, cwd=str(root)) or 0)
 
 
+def _run_oracle_subcommand(argv: List[str]) -> int:
+    p = argparse.ArgumentParser(prog="netark-mcp oracle", description="NetArk Headless Epistemic & Topology Oracle")
+    p.add_argument("--cwd", default=".")
+    p.add_argument("--file", default=None, help="Validate a single Markdown file")
+    p.add_argument("--changed-only", action="store_true", help="Validate only git-changed memory/*.md files")
+    p.add_argument("--run-oracle", action="store_true", help="Execute verification_oracle commands")
+    p.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+    args = p.parse_args(argv)
+    return sv.run_oracle_cli(resolve_mcp_workspace_root(args.cwd), file_path=args.file, changed_only=args.changed_only, run_oracle=args.run_oracle, json_output=args.json)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    """Unified entrypoint for serve, hook, init, uninstall, and dashboard subcommands."""
+    """Unified entrypoint for serve, hook, init, uninstall, dashboard, and oracle subcommands."""
     for _stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(_stream, "reconfigure"):
             _stream.reconfigure(encoding="utf-8", errors="replace")
@@ -318,7 +329,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"netark-mcp {NETARK_VERSION}")
         return 0
     if not raw or raw[0] in {"-h", "--help"}:
-        print("Usage: netark-mcp [--version] {serve|hook|init|uninstall|dashboard} [options]", file=sys.stderr)
+        print("Usage: netark-mcp [--version] {serve|hook|init|uninstall|dashboard|oracle} [options]", file=sys.stderr)
         return 0 if raw else 2
     sub, rest = raw[0], raw[1:]
     if sub == "serve":
@@ -333,6 +344,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _run_uninstall_subcommand(rest)
     if sub == "dashboard":
         return _run_dashboard_subcommand(rest)
+    if sub == "oracle":
+        return _run_oracle_subcommand(rest)
     print(f"Unknown subcommand: {sub}", file=sys.stderr)
     return 2
 

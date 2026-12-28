@@ -124,4 +124,38 @@ echo '{"tool_name":"read_file","tool_input":{"path":".env"}}' | netark-mcp hook 
 
 # 2. Compile & print Turn-1 compressed @D/@M/@C/@G Codebook Map
 netark-mcp hook --query "" --cwd .
+
+# 3. Run headless schema + DAG + memory-health oracle (CI-ready)
+netark-mcp oracle --cwd . --json
+```
+
+---
+
+## 5. Customizing Project Domains (`memory/index/TAXONOMY.json`)
+
+Each project owns its own `memory/index/TAXONOMY.json` (agents may edit it directly; `netark-mcp init --update` never overwrites it):
+- Keep `000`, `100`, `200`, `900`, `910` as reserved system anchors; customize **`300–899`** for project domains.
+- Supported fields inside `domains["<code>"]`:
+  - `"label"` *(recommended, 4–24 chars)*: concise display name shown in Turn-1 `@T` (preferred over verbose `"title"`).
+  - `"topics"` *(optional `string[]`)*: binds `context_index.topic` values to allowed domain code(s) (case/separator-insensitive; multiple domains may share a topic). Enforced by `[AS-07 Topic-Domain Mismatch]` on write and audited in `oracle`.
+  - `"track_default"`: `"official"` (`blueprint`/`spec`/`audit`), `"wiki"` (`note`/`sop`/`wiki`/`glossary`), or `"both"` (recommended for unified domains; mismatches emit a non-blocking `[TaxonomyTrackCheck]` warning).
+- Sequence numbers are allocated across all `memory/` directories (`specs/`, `wiki/`, `audits/`), preventing short-code collisions when a domain uses `"track_default": "both"`.
+
+```json
+{
+  "domains": {
+    "500": {
+      "title": "Quant Strategy & Empirical Research",
+      "label": "Quant",
+      "track_default": "both",
+      "topics": ["QuantBacktest", "QuantResearch"]
+    },
+    "700": {
+      "title": "Infrastructure & Schema Ops",
+      "label": "InfraOps",
+      "track_default": "both",
+      "topics": ["NasIngestOps"]
+    }
+  }
+}
 ```

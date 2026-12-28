@@ -35,7 +35,7 @@ Use the fast path for natively supported hosts (`AGY`, `Claude Code`, `Pi Agent`
 
 ### 3.3 Three Output Dialects (`<dialect>`)
 - `agy`: Always exits `0`; prints stdout JSON:
-  - `PreToolUse`: `{"decision": "allow" | "ask" | "deny", "reason": "..."}`
+  - `PreToolUse`: `{"decision": "allow" | "force_ask" | "deny", "reason": "..."}`
   - `SessionStart` / `PreInvocation`: `{"injectSteps": [{"systemMessage": {"systemMessage": "..."}}]}`
 - `claude`: `allow` exits `0`; `ask` prints `{"permissionDecision": "ask", "message": "..."}` exits `0`; `deny` prints reason to `stderr` + `{"permissionDecision": "deny", "message": "..."}` to `stdout` and exits `2`.
 - `pi` *(recommended for custom `.ts` extensions & shell wrappers)*: `allow` exits `0`; `deny`/`ask` prints reason to `stderr` and exits `2`. Spawn `netark-mcp hook --hook-mode pi --cwd <root>` with JSON on `stdin` and block whenever exit code != `0`.
@@ -51,3 +51,12 @@ Use the fast path for natively supported hosts (`AGY`, `Claude Code`, `Pi Agent`
 
 ## 5. Fallback (Hosts Without Shell `PreToolUse` Hooks)
 - Wire `netark-mcp serve --cwd .` as the MCP server and copy NetArk's 3-tool (`netark_query`, `netark_record`, `netark_guard`) and security rules into the host's workspace rules file (e.g. `.cursorrules`).
+
+## 6. Customizing `memory/index/TAXONOMY.json` & Headless `netark-mcp oracle` CLI
+- **Self-Managed Project Taxonomy**: Agents may directly edit `memory/index/TAXONOMY.json` (`netark-mcp init --update` never overwrites it). Keep `000/100/200/900/910` as reserved system anchors and customize `300–899` for project business domains.
+- **Supported Domain Fields** (inside `domains["<code>"]`):
+  - `"label"` *(recommended)*: short display name (4–24 chars) rendered in Turn-1 `@T` instead of verbose `"title"`.
+  - `"topics"` *(optional `string[]`)*: binds `context_index.topic` values to allowed 3-digit `domain_code`(s) (case/separator-insensitive; multiple domains may share a topic). Enforced on write by `[AS-07 Topic-Domain Mismatch]` and audited by `oracle` (`memory_health_advisory.topic_domain_mismatches`).
+  - `"track_default"`: `"official"` (`blueprint`/`spec`/`audit`), `"wiki"` (`note`/`sop`/`wiki`/`glossary`), or `"both"` (recommended for unified domains; mismatches emit a non-blocking `[TaxonomyTrackCheck]` warning).
+- **Automatic Enforcement**: Adding custom codes, renaming `300–899` `label`/`title`, or adding `"topics"` activates Turn-1 `@T` injection, requires explicit `domain_code` on new non-handover `netark_record` calls (`[AS-07 Taxonomy Required]`), and checks `310/320` drawer dumps in `oracle`. Sequence numbers are allocated across all `memory/` folders (preventing `specs/500_01` vs `wiki/500_01` collisions).
+- **Headless CI Verification**: Run `netark-mcp oracle [--cwd .] [--file <path>] [--changed-only] [--run-oracle] [--json]` in CI or zero-`.py` consumer repos to validate schemas, DAG acyclicity, duplicate `node_id`s, and `memory_health_advisory`.

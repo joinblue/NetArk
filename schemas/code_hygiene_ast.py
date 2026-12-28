@@ -150,24 +150,89 @@ def discover_workspace_code_files(project_root: Path) -> Tuple[List[Path], List[
     return py_files, ts_js_files
 
 
-def _add_py_edge(mod_name: str, src_rel: str, py_module_map: Dict[str, str], seen_targets: Set[str], edges: List[Dict[str, str]], edge_type: str) -> None:
-    proj_prefix = f"projects/{src_rel.split('/')[1]}/" if (src_rel.startswith("projects/") and len(src_rel.split("/")) >= 3) else ""
-    for mod_cand in (mod_name.split(".")[0], mod_name.split(".")[-1]):
-        target = None
-        if proj_prefix:
-            for p in py_module_map.values():
-                if p.startswith(proj_prefix) and (Path(p).stem == mod_cand or p.endswith(f"/{mod_cand}.py")):
-                    target = p
-                    break
-        target = target or py_module_map.get(mod_cand)
-        if target and target != src_rel and target not in seen_targets:
-            seen_targets.add(target)
-            edges.append({"from": src_rel, "to": target, "type": edge_type})
+def _record_py_edge(src_rel: str, target: Optional[str], edge_type: str, seen_targets: Set[str], edges: List[Dict[str, str]]) -> bool:
+    if not target or target == src_rel or target in seen_targets:
+        return False
+    seen_targets.add(target)
+    edges.append({"from": src_rel, "to": target, "type": edge_type})
+    return True
+
+
+def _lookup_in_bases(bases: List[str], mod_path: str, py_rel_set: Set[str]) -> Optional[str]:
+    if not mod_path:
+        return None
+    for base in bases:
+        pfx = f"{base}/" if base else ""
+        if f"{pfx}{mod_path}.py" in py_rel_set:
+            return f"{pfx}{mod_path}.py"
+        if f"{pfx}{mod_path}/__init__.py" in py_rel_set:
+            return f"{pfx}{mod_path}/__init__.py"
+    return None
+
+
+def _relative_bases(src_rel: str, level: int) -> List[str]:
+    parts = list(Path(src_rel).parent.parts)
+    up = level - 1
+    if up < 0 or up > len(parts):
+        return []
+    return ["/".join(parts[: len(parts) - up])]
+
+
+def _absolute_bases(src_rel: str, mod_path: str) -> List[str]:
+    parts = list(Path(src_rel).parent.parts)
+    src_dir, is_bare = "/".join(parts), "/" not in mod_path
+    bases: List[str] = []
+    if len(parts) >= 2 and parts[0] == "projects":
+        proj_prefix = f"projects/{parts[1]}/"
+        bases.extend("/".join(parts[:i]) for i in range(len(parts), 1, -1))
+        bases.append(f"{proj_prefix}src")
+        if mod_path.startswith(proj_prefix):
+            bases.append("")
+        return list(dict.fromkeys(bases))
+    if is_bare and src_dir:
+        bases.append(src_dir)
+    bases.extend(("", "src"))
+    if not is_bare and src_dir:
+        bases.append(src_dir)
+    if is_bare and parts and parts[0] == "scripts":
+        bases.append("schemas")
+    return list(dict.fromkeys(bases))
+
+
+def _resolve_py_from_import(
+    node: ast.ImportFrom, src_rel: str, py_rel_set: Set[str], seen_targets: Set[str], edges: List[Dict[str, str]]
+) -> None:
+    if node.module == "__future__":
+        return
+    mod_prefix = node.module.replace(".", "/") if node.module else ""
+    rel_bases = _relative_bases(src_rel, node.level) if node.level > 0 else None
+    if rel_bases is not None and not rel_bases:
+        return
+    unresolved = False
+    for alias in node.names:
+        if alias.name == "*":
+            unresolved = True
+            continue
+        sub_path = f"{mod_prefix}/{alias.name}" if mod_prefix else alias.name
+        bases = rel_bases if rel_bases is not None else _absolute_bases(src_rel, sub_path)
+        if (target := _lookup_in_bases(bases, sub_path, py_rel_set)):
+            _record_py_edge(src_rel, target, "py_from_import", seen_targets, edges)
+        else:
+            unresolved = True
+    if unresolved:
+        if mod_prefix:
+            bases = rel_bases if rel_bases is not None else _absolute_bases(src_rel, mod_prefix)
+            _record_py_edge(src_rel, _lookup_in_bases(bases, mod_prefix, py_rel_set), "py_from_import", seen_targets, edges)
+        elif rel_bases:
+            init_cand = f"{rel_bases[0]}/__init__.py" if rel_bases[0] else "__init__.py"
+            if init_cand in py_rel_set:
+                _record_py_edge(src_rel, init_cand, "py_from_import", seen_targets, edges)
 
 
 def _analyze_python_ast_single_pass(
-    source: str, src_rel: str, py_module_map: Dict[str, str]
+    source: str, src_rel: str, py_module_index: Set[str] | Dict[str, str]
 ) -> Tuple[List[Dict[str, str]], List[Dict[str, Any]], int, List[str]]:
+    py_rel_set = set(py_module_index.values()) if isinstance(py_module_index, dict) else py_module_index
     edges, symbols, seen_targets, used_names, imported_bindings = [], [], set(), set(), {}
     tree, src_lines = ast.parse(source, filename=src_rel), source.splitlines()
     for node in tree.body:
@@ -179,13 +244,14 @@ def _analyze_python_ast_single_pass(
             noqa = 1 <= ln <= len(src_lines) and "noqa" in src_lines[ln - 1].lower()
             for alias in node.names:
                 if not noqa: imported_bindings.setdefault(alias.asname or alias.name.split(".")[0], ln)
-                _add_py_edge(alias.name, src_rel, py_module_map, seen_targets, edges, "py_import")
-        elif isinstance(node, ast.ImportFrom) and node.module:
+                mod_path = alias.name.replace(".", "/")
+                _record_py_edge(src_rel, _lookup_in_bases(_absolute_bases(src_rel, mod_path), mod_path, py_rel_set), "py_import", seen_targets, edges)
+        elif isinstance(node, ast.ImportFrom):
             ln = getattr(node, "lineno", 1)
             noqa = node.module == "__future__" or (1 <= ln <= len(src_lines) and "noqa" in src_lines[ln - 1].lower())
             for alias in node.names:
                 if alias.name != "*" and not noqa: imported_bindings.setdefault(alias.asname or alias.name, ln)
-            _add_py_edge(node.module, src_rel, py_module_map, seen_targets, edges, "py_from_import")
+            _resolve_py_from_import(node, src_rel, py_rel_set, seen_targets, edges)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             used_names.add(node.id)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -257,14 +323,14 @@ def scan_code_intelligence_single_pass(
     prompts_dir = project_root / brain_rel / "prompts"
     prompt_commands = {p.stem for p in prompts_dir.glob("*.md")} if prompts_dir.exists() else set()
     py_files, ts_js_files = discover_workspace_code_files(project_root)
-    py_module_map = {p.stem: str(p.relative_to(project_root)).replace("\\", "/") for p in py_files}
+    py_rel_set = {str(p.relative_to(project_root)).replace("\\", "/") for p in py_files}
     for py_file in py_files:
         src_rel = str(py_file.relative_to(project_root)).replace("\\", "/")
         symbols, total_lines, max_depth, unused_imports = [], 1, 0, []
         try:
             source = py_file.read_text(encoding="utf-8")
             total_lines = max(1, len(source.splitlines()))
-            py_edges, symbols, max_depth, unused_imports = _analyze_python_ast_single_pass(source, src_rel, py_module_map)
+            py_edges, symbols, max_depth, unused_imports = _analyze_python_ast_single_pass(source, src_rel, py_rel_set)
             code_edges.extend(py_edges)
         except Exception:  # noqa: silent-except
             pass

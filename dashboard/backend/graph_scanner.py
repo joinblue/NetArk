@@ -9,6 +9,20 @@ BASE_ROOT = Path(__file__).resolve().parent.parent.parent
 _WORKSPACE_ROOT: Path | None = None
 CAPSULE_SUBDIRS = ("specs", "src", "scripts", "tests", "configs")
 
+try:
+    if str(BASE_ROOT) not in sys.path and (BASE_ROOT / "schemas").is_dir():
+        sys.path.insert(0, str(BASE_ROOT))
+    from schemas.code_hygiene_ast import count_effective_code_lines as _count_effective_code_lines
+except Exception:
+    def _count_effective_code_lines(source: str, ext: str = ".py") -> int:
+        if not source or not source.strip(): return 0
+        ext_l = ext.lower()
+        if ext_l in {".ts", ".tsx", ".js", ".jsx", ".mjs"}:
+            return sum(1 for ln in re.sub(r"/\*[\s\S]*?\*/", "", source).splitlines() if ln.strip() and not ln.strip().startswith("//"))
+        if ext_l == ".py":
+            return sum(1 for ln in source.splitlines() if ln.strip() and not ln.strip().startswith("#"))
+        return len(source.splitlines())
+
 
 def _is_discoverable_project(p: Path) -> bool:
     if not p.is_dir() or p.name.startswith("."):
@@ -159,12 +173,14 @@ def _scan_handovers(episodic_dir: Path) -> List[Dict[str, Any]]:
 def _compute_file_line_health(project_root: Path, rel_path: str) -> Dict[str, Any]:
     target = (project_root / rel_path).resolve()
     exists = target.exists() and target.is_file()
-    lc = len(target.read_text(encoding="utf-8", errors="ignore").splitlines()) if exists else 0
-    if lc > 600: tier, label = "god_script", f"🔴 上帝腳本凍結 ({lc} 行 > 600)"
-    elif lc > 400: tier, label = "warning", f"🟡 建議拆片 ({lc} 行 > 400)"
-    elif exists: tier, label = "healthy", f"🟢 健康 ({lc} 行)"
+    raw = target.read_text(encoding="utf-8", errors="ignore") if exists else ""
+    phys = len(raw.splitlines()) if exists else 0
+    eff = _count_effective_code_lines(raw, target.suffix) if exists else 0
+    if eff > 550: tier, label = "god_script", f"🔴 上帝腳本凍結 ({eff} 有效行 > 550)"
+    elif eff > 400: tier, label = "warning", f"🟡 建議拆片 ({eff} 有效行 > 400)"
+    elif exists: tier, label = "healthy", f"🟢 健康 ({eff} 有效行)"
     else: tier, label = "stub", "⚪ 待建立骨架"
-    return {"exists": exists, "line_count": lc, "health_tier": tier, "health_label": label}
+    return {"exists": exists, "line_count": eff, "effective_lines": eff, "physical_lines": phys, "health_tier": tier, "health_label": label}
 
 
 def _derive_title_and_layer(n: Dict[str, Any]) -> tuple[str, int]:
@@ -275,12 +291,15 @@ def _build_code_health_and_aliases(
         if cpath.endswith(".md"): continue
         health, intel = _compute_file_line_health(root, cpath), intel_map.get(cpath, {})
         symbols = intel.get("symbols", [])
+        unused_imports = [str(x) for x in raw_u if isinstance(x, str)] if isinstance(raw_u := intel.get("unused_imports"), list) else []
+        max_depth = raw_d if isinstance(raw_d := intel.get("max_nesting_depth"), int) and not isinstance(raw_d, bool) else 0
         code_entry = {
             "node_id": f"code:{cpath}", "node_key": f"code:{cpath}", "label": Path(cpath).name, "title_zh": f"📄 {Path(cpath).name}",
             "layer_rank": 4, "file_path": cpath, "node_kind": "code", "status": health["health_tier"], "health_label": health["health_label"],
-            "line_count": health["line_count"], "symbol_count": len(symbols), "symbols": symbols,
-            "governing_specs": intel.get("governing_specs", []), "pi_registrations": intel.get("pi_registrations", []),
-            "summary_1line": f"程式碼模組 `{cpath}`（共 {health['line_count']} 行，{len(symbols)} 個 AST 符號）",
+            "line_count": health["line_count"], "effective_lines": health["effective_lines"], "physical_lines": health["physical_lines"],
+            "symbol_count": len(symbols), "symbols": symbols, "unused_imports": unused_imports, "unused_import_count": len(unused_imports),
+            "max_nesting_depth": max_depth, "governing_specs": intel.get("governing_specs", []), "pi_registrations": intel.get("pi_registrations", []),
+            "summary_1line": f"程式碼模組 `{cpath}`（{health['line_count']} 有效行 / {health['physical_lines']} 實體行，{len(symbols)} 個 AST 符號）",
         }
         code_health_list.append(code_entry); raw_nodes.append(code_entry)
     alias_map: Dict[str, Dict[str, str]] = {}

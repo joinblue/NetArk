@@ -3,12 +3,7 @@
 
 from __future__ import annotations
 
-import argparse
-import hashlib
-import json
-import re
-import sys
-import time
+import argparse, builtins, hashlib, json, re, sys, time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -17,25 +12,11 @@ for _p in (SCHEMAS_DIR.parent, SCHEMAS_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from schemas.memory_contract import (  # noqa: E402
-    OFFICIAL_TYPES,
-    WIKI_TYPES,
-    resolve_project_namespace,
-    validate_frontmatter_contract_fallback,
-)
+from schemas.memory_contract import OFFICIAL_TYPES, WIKI_TYPES, collect_memory_health_advisory, resolve_project_namespace, validate_frontmatter_contract_fallback  # noqa: E402
 from topology_graph import (  # type: ignore  # noqa: E402
-    _match_gitignore_rule,
-    check_as06_node_exclusivity,
-    check_stub_syntax,
-    check_topology_graph,
-    collect_changed_memory_files,
-    detect_unlinked_topology_references,
-    is_gitignored_path,
-    is_self_schema_oracle,
-    load_all_memory_nodes,
-    parse_markdown_frontmatter,
-    run_cached_oracle,
-    split_top_level_and,
+    _match_gitignore_rule, check_as06_node_exclusivity, check_stub_syntax, check_topology_graph,
+    collect_changed_memory_files, detect_unlinked_topology_references, is_gitignored_path,
+    is_self_schema_oracle, load_all_memory_nodes, parse_markdown_frontmatter, run_cached_oracle, split_top_level_and,
 )
 from code_hygiene_ast import find_residual_python_stubs, verify_spec_ast_symbols  # type: ignore  # noqa: E402
 from workspace_placement_guard import check_spec_blueprint_required  # type: ignore  # noqa: E402
@@ -63,7 +44,7 @@ AS05_PORTABILITY_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 
 
 def load_valid_taxonomy_codes(project_root: Path) -> set[str]:
-    default_codes = {f"{i}00" for i in range(10)} | {"310", "320", "330", "510", "910"}
+    default_codes = {f"{i}00" for i in range(10)} | {"310", "320", "330", "340", "510", "910"}
     tax_path = project_root / "memory" / "index" / "TAXONOMY.json"
     if not tax_path.exists():
         return default_codes
@@ -138,6 +119,13 @@ def generate_prescription_skeleton(md_path: Path | str, project_root: Path | str
             f"  5. [AS-06/Topology]: 若宣告 `supersedes` 舊節點，請先將舊節點 `status` 降級為 `deprecated` 或 `archived`。\n"
             f"  6. [Section/Schema]: 檢查必填欄位 (`verification_oracle`, `context_index`, `topology`) 與 `## §` 章節結構。"
         )
+    has_local_validator = (root_p / "schemas" / "schema_validator.py").is_file()
+    oracle_cmd = f"python3 schemas/schema_validator.py --file {rel_path}" if has_local_validator else f"netark-mcp oracle --file {rel_path}"
+    paths_yaml = (
+        '  verified_by:\n    - "schemas/schema_validator.py"\n  affected_paths:\n    - "schemas/schema_validator.py"\n'
+        if has_local_validator
+        else "  verified_by: []\n  affected_paths: []\n"
+    )
     return (
         f"🔧 [Prescription Skeleton | 1-Turn 自癒處方籤範本 ({rel_path})]\n"
         f"請直接複製以下合法 YAML Frontmatter 與三段式認知內文骨架覆寫或修補 `{rel_path}`：\n"
@@ -147,13 +135,13 @@ def generate_prescription_skeleton(md_path: Path | str, project_root: Path | str
         f'author:\n  role: "architect"\n  model: "nvidia/nemotron-3-ultra-550b-a55b"\n'
         f'reviewer:\n  role: "challenger"\n  model: "deepseek-ai/deepseek-v4.1-flash"\n  verdict: "APPROVED"\n'
         f"epistemic_profile:\n  fact_count: 1\n  inferred_count: 1\n  hypothesis_count: 0\n  unverified_count: 0\n"
-        f'verification_oracle:\n  type: "schema_check"\n  command: "python3 schemas/schema_validator.py --file {rel_path}"\n'
+        f'verification_oracle:\n  type: "schema_check"\n  command: "{oracle_cmd}"\n'
         f'  expected_exit_code: 0\n  falsifiable_criterion: "若 {rel_path} 未通過 Schema 驗證，則本記憶節點判定無效。"\n'
         f'context_index:\n  domain_code: "{domain_code}"\n  node_key: "{node_key}"\n'
         f'  facet_tags:\n    - "{ns}:Architecture:Spec:Governance"\n  keywords:\n    - "{node_key}"\n    - "Governance"\n'
         f'  summary_1line: "請填寫 10~160 字元之單行精準摘要，供漸進式揭露索引注入。"\n'
         f'topology:\n  depends_on:\n    - "000.SOUL.v1"\n  supersedes: []\n  conflicts_with: []\n'
-        f'  verified_by:\n    - "schemas/schema_validator.py"\n  affected_paths:\n    - "schemas/schema_validator.py"\n---\n\n'
+        f'{paths_yaml}---\n\n'
         f"# 📌 `{node_key}` ({node_id}) — 節點標題\n\n"
         f"- [FACT] 客觀可驗證事實陳述（⚠️ 標籤必須緊接在列表符號 `- `、`* ` 或 `1. ` 後方行首，不可寫在一般段落、表格內或列表句尾！）。\n"
         f"- [INFERRED] 根據系統架構推導之設計結論（請確保列表行首包含至少一處 `- [FACT]` 或 `- [INFERRED]`）。\n```"
@@ -336,6 +324,112 @@ def _emit_post_pass_warnings(
         pass
 
 
+def _load_schema_file(project_root: Path, filename: str) -> Dict[str, Any]:
+    for cand in (project_root / "schemas" / filename, SCHEMAS_DIR / filename):
+        if cand.is_file():
+            return json.loads(cand.read_text(encoding="utf-8"))
+    assets = getattr(builtins, "__NETARK_EMBEDDED_ASSETS__", None)
+    if isinstance(assets, dict) and f"schemas/{filename}" in assets:
+        return json.loads(str(assets[f"schemas/{filename}"]))
+    raise FileNotFoundError(f"NetArk schema not found: schemas/{filename}")
+
+
+def _load_validator_schemas(project_root: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    return _load_schema_file(project_root, "artifact_header.schema.json"), _load_schema_file(project_root, "context_node.schema.json")
+
+
+def _resolve_oracle_files(project_root: Path, file_path: Optional[Path | str], changed_only: bool) -> List[Path]:
+    if file_path is not None:
+        fp = Path(file_path)
+        cand = (fp if fp.is_absolute() else (project_root / fp)).resolve()
+        return [fp.resolve()] if (not cand.exists() and fp.exists() and fp.resolve().is_relative_to(project_root.resolve())) else [cand]
+    if changed_only:
+        return collect_changed_memory_files(project_root)
+    mem_dir = project_root / "memory"
+    return sorted(p for p in mem_dir.rglob("*.md") if p.name != "CONTEXT_MAP.md") if mem_dir.exists() else []
+
+
+def _evaluate_oracle(
+    project_root: Path, *, file_path: Optional[Path | str] = None, changed_only: bool = False, run_oracle: bool = False
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    root = Path(project_root).resolve()
+    header_schema, node_schema = _load_validator_schemas(root)
+    md_files = _resolve_oracle_files(root, file_path, changed_only)
+    existing_nodes, valid_tax_codes = load_all_memory_nodes(root), load_valid_taxonomy_codes(root)
+    oracle_cache: Dict[str, Tuple[int, str]] = {}
+    checked_stubs: Set[Path] = set()
+    all_nodes, seen_node_ids, passed_details, failed_details = {}, {}, [], []
+    for md_file in md_files:
+        rel = str(md_file.relative_to(root) if md_file.is_relative_to(root) else md_file).replace("\\", "/")
+        if not md_file.is_file():
+            fm, errs = None, [f"[AS-03 Missing File] 找不到目標記憶節點檔案: {rel}"]
+        else:
+            fm, errs = validate_document(md_file, root, header_schema, node_schema, run_oracle, all_nodes=existing_nodes, valid_tax_codes=valid_tax_codes, oracle_cache=oracle_cache, checked_stubs=checked_stubs)
+        if fm and "node_id" in fm:
+            nid = str(fm["node_id"])
+            if nid in seen_node_ids:
+                errs.append(f"[AS-06 Duplicate node_id] 重複之節點編號 `{nid}` 已由 `{seen_node_ids[nid]}` 佔用，請重新配號避免圖譜索引覆蓋。")
+            else:
+                seen_node_ids[nid], all_nodes[nid] = rel, fm
+        if errs:
+            failed_details.append({"path": rel, "abs_path": md_file, "errors": errs, "fm": fm})
+        else:
+            nid = str(fm.get("node_id", "UNKNOWN")) if fm else "UNKNOWN"
+            nkey = str((fm.get("context_index") or {}).get("node_key", "")) if fm else ""
+            passed_details.append({"path": rel, "abs_path": md_file, "node_id": nid, "node_key": nkey, "status": str(fm.get("status", "")) if fm else "", "fm": fm})
+    dag_nodes = {**existing_nodes, **all_nodes} if changed_only else all_nodes
+    topo_errors = check_topology_graph(dag_nodes) if (not file_path and dag_nodes) else []
+    report: Dict[str, Any] = {
+        "ok": len(failed_details) == 0 and len(topo_errors) == 0, "passed": len(passed_details),
+        "failed": [{"path": f["path"], "errors": f["errors"]} for f in failed_details],
+        "topology_errors": topo_errors, "total_files": len(md_files), "validated_nodes": len(all_nodes),
+    }
+    if not file_path:
+        report["memory_health_advisory"] = collect_memory_health_advisory(root, dag_nodes)
+    return report, passed_details, failed_details, existing_nodes
+
+
+def run_oracle_validation(
+    project_root: Path | str, *, file_path: Optional[Path | str] = None, changed_only: bool = False, run_oracle: bool = False
+) -> Dict[str, Any]:
+    """Unified SSOT oracle validation for CLI, MCP netark_guard(action='oracle'), and netark-mcp oracle."""
+    report, _, _, _ = _evaluate_oracle(Path(project_root), file_path=file_path, changed_only=changed_only, run_oracle=run_oracle)
+    return report
+
+
+def run_oracle_cli(
+    project_root: Path | str, *, file_path: Optional[Path | str] = None, changed_only: bool = False, run_oracle: bool = False, json_output: bool = False
+) -> int:
+    """Run unified oracle validation and render human CLI output or machine JSON."""
+    root = Path(project_root).resolve()
+    report, passed_details, failed_details, existing_nodes = _evaluate_oracle(root, file_path=file_path, changed_only=changed_only, run_oracle=run_oracle)
+    if json_output:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report["ok"] else 1
+    if report["total_files"] == 0 and not changed_only:
+        print("⚠️ No governed Markdown memory nodes found in memory/.")
+        return 0
+    if report["total_files"] == 0 and changed_only:
+        print("✅ No changed Markdown memory nodes to validate.")
+    for item in sorted(passed_details + failed_details, key=lambda x: x["path"]):
+        if "errors" in item:
+            print(f"❌ {item['path']}: FAILED ({len(item['errors'])} errors)")
+            for e in item["errors"]: print(f"   - {e}")
+            print(generate_prescription_skeleton(item["abs_path"], root, item["fm"]))
+        else:
+            print(f"✅ {item['path']} [{item['node_id']} | {item['node_key']} | {item['status']}]: PASSED")
+            if item["fm"]: _emit_post_pass_warnings(item["abs_path"], root, item["node_id"], item["fm"], existing_nodes)
+    if not file_path and (report["topology_errors"] or report["validated_nodes"] or (changed_only and existing_nodes)):
+        if report["topology_errors"]:
+            print("❌ Topology Graph Check: FAILED")
+            for e in report["topology_errors"]: print(f"   - {e}")
+        else:
+            print(f"✅ Causal Topology Graph ({report['validated_nodes']} nodes): PASSED (0 broken links, 0 cycles)")
+    for w in ((report.get("memory_health_advisory") or {}).get("warnings", []) if not file_path else ()):
+        print(f"⚠️ {w}")
+    return 0 if report["ok"] else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate NetArk Agentic Harness Memory Nodes.")
     parser.add_argument("--project-root", default=".", help="Project root directory")
@@ -344,69 +438,7 @@ def main() -> int:
     parser.add_argument("--changed-only", action="store_true", help="Validate only git-changed memory/*.md files")
     parser.add_argument("--run-oracle", action="store_true", help="Execute verification_oracle commands")
     args = parser.parse_args()
-
-    project_root = Path(args.project_root).resolve()
-    schemas_dir = project_root / "schemas"
-    header_schema = json.loads((schemas_dir / "artifact_header.schema.json").read_text(encoding="utf-8"))
-    node_schema = json.loads((schemas_dir / "context_node.schema.json").read_text(encoding="utf-8"))
-
-    if args.file:
-        md_files = [Path(args.file).resolve()]
-    elif args.changed_only:
-        md_files = collect_changed_memory_files(project_root)
-    else:
-        md_files = sorted(p for p in (project_root / "memory").rglob("*.md") if p.name != "CONTEXT_MAP.md")
-
-    existing_nodes = load_all_memory_nodes(project_root)
-    if not md_files and not args.changed_only:
-        print("⚠️ No governed Markdown memory nodes found in memory/.")
-        return 0
-    if not md_files and args.changed_only:
-        print("✅ No changed Markdown memory nodes to validate.")
-
-    valid_tax_codes = load_valid_taxonomy_codes(project_root)
-    oracle_cache: Dict[str, Tuple[int, str]] = {}
-    checked_stubs: Set[Path] = set()
-    all_nodes: Dict[str, Dict[str, Any]] = {}
-    seen_node_ids: Dict[str, str] = {}
-    total_errors = 0
-
-    for md_file in md_files:
-        rel = md_file.relative_to(project_root) if md_file.is_relative_to(project_root) else md_file
-        fm, errs = validate_document(md_file, project_root, header_schema, node_schema, args.run_oracle, all_nodes=existing_nodes, valid_tax_codes=valid_tax_codes, oracle_cache=oracle_cache, checked_stubs=checked_stubs)
-        if fm and "node_id" in fm:
-            nid = str(fm["node_id"])
-            if nid in seen_node_ids:
-                errs.append(f"[AS-06 Duplicate node_id] 重複之節點編號 `{nid}` 已由 `{seen_node_ids[nid]}` 佔用，請重新配號避免圖譜索引覆蓋。")
-            else:
-                seen_node_ids[nid] = str(rel)
-                all_nodes[nid] = fm
-        if errs:
-            total_errors += len(errs)
-            print(f"❌ {rel}: FAILED ({len(errs)} errors)")
-            for e in errs:
-                print(f"   - {e}")
-            print(generate_prescription_skeleton(md_file, project_root, fm))
-        else:
-            node_id = fm.get("node_id", "UNKNOWN") if fm else "UNKNOWN"
-            node_key = fm.get("context_index", {}).get("node_key", "") if fm else ""
-            status = fm.get("status", "") if fm else ""
-            print(f"✅ {rel} [{node_id} | {node_key} | {status}]: PASSED")
-            if fm:
-                _emit_post_pass_warnings(md_file, project_root, node_id, fm, existing_nodes)
-
-    dag_nodes = {**existing_nodes, **all_nodes} if args.changed_only else all_nodes
-    if not args.file and dag_nodes:
-        topo_errors = check_topology_graph(dag_nodes)
-        if topo_errors:
-            total_errors += len(topo_errors)
-            print("❌ Topology Graph Check: FAILED")
-            for e in topo_errors:
-                print(f"   - {e}")
-        else:
-            print(f"✅ Causal Topology Graph ({len(all_nodes)} nodes): PASSED (0 broken links, 0 cycles)")
-
-    return 1 if total_errors > 0 else 0
+    return run_oracle_cli(Path(args.project_root), file_path=args.file, changed_only=args.changed_only, run_oracle=args.run_oracle)
 
 
 if __name__ == "__main__": sys.exit(main())

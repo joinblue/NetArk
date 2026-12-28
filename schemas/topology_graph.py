@@ -13,7 +13,7 @@ Extracted from `schema_validator.py` to enforce modular separation:
 
 from __future__ import annotations
 
-import fnmatch, json, py_compile, re, subprocess, sys
+import fnmatch, json, py_compile, re, shlex, subprocess, sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -337,9 +337,23 @@ def check_code_to_spec_drift(project_root: Path, rel_path: str) -> Optional[str]
     return f"⚠️ [Code-to-Spec Drift Alert | 源碼變更連動警報] 已修改受規格綁定源碼 `{rel}`：\n{bullets}\n💡 若本次變更涉及介面、路由或安全規則調整，請同步檢視並更新對應記憶節點與 `epistemic_profile`。"
 
 
-_SELF_SCHEMA_RE = re.compile(
-    r'^python3?\s+(?:["\']?)schemas/schema_validator\.py(?:["\']?)\s+--file\s+(?:"([^"]+)"|\'([^\']+)\'|(\S+))\s*$'
-)
+_SELF_SCHEMA_RE = re.compile(r"^(?:\S*[/\\])?netark-mcp(?:\.exe|\.pyz)?$")
+
+
+def _parse_self_oracle_args(tokens: List[str]) -> Optional[Tuple[str, str]]:
+    if len(tokens) >= 2 and tokens[0] in ("python", "python3") and tokens[1] == "schemas/schema_validator.py": root_flag, rest = "--project-root", tokens[2:]
+    elif len(tokens) >= 3 and tokens[0] in ("python", "python3") and tokens[1] == "scripts/netark_mcp_server.py" and tokens[2] == "oracle": root_flag, rest = "--cwd", tokens[3:]
+    elif len(tokens) >= 2 and _SELF_SCHEMA_RE.fullmatch(tokens[0]) and tokens[1] == "oracle": root_flag, rest = "--cwd", tokens[2:]
+    else: return None
+    seen, i = {}, 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok in (root_flag, "--file") and i + 1 < len(rest): flag, val, i = tok, rest[i + 1], i + 2
+        elif tok.startswith((f"{root_flag}=", "--file=")): flag, val = tok.split("=", 1); i += 1
+        else: return None
+        if flag in seen or not val: return None
+        seen[flag] = val
+    return (seen.get(root_flag, "."), seen["--file"]) if "--file" in seen else None
 
 
 def check_stub_syntax(stub_target: Path, checked_stubs: Optional[Set[Path]] = None) -> Optional[str]:
@@ -380,16 +394,13 @@ def split_top_level_and(cmd: str) -> Optional[List[str]]:
 
 def is_self_schema_oracle(cmd: str, expected_code: int, md_path: Path, project_root: Path) -> bool:
     """Return True when the oracle command only re-validates the current Markdown file with expected_code == 0."""
-    if expected_code != 0:
-        return False
-    parts = split_top_level_and(cmd.strip())
-    if parts is None or len(parts) != 1:
-        return False
-    match = _SELF_SCHEMA_RE.match(parts[0])
-    if not match:
-        return False
-    target = match.group(1) or match.group(2) or match.group(3)
-    return (project_root / target).resolve() == md_path.resolve()
+    if expected_code != 0 or not (parts := split_top_level_and(cmd.strip())) or len(parts) != 1: return False
+    try: parsed = _parse_self_oracle_args(shlex.split(parts[0]))
+    except ValueError: return False
+    if not parsed: return False
+    root_res = project_root.resolve()
+    base_res = (root_res / parsed[0]).resolve()
+    return base_res == root_res and (base_res / parsed[1]).resolve() == md_path.resolve()
 
 
 def _exec_oracle_cmd(sub_cmd: str, project_root: Path, oracle_cache: Optional[Dict[str, Tuple[int, str]]]) -> Tuple[int, str]:
@@ -404,7 +415,7 @@ def _exec_oracle_cmd(sub_cmd: str, project_root: Path, oracle_cache: Optional[Di
 
 def run_cached_oracle(cmd: str, expected_code: int, md_path: Path, project_root: Path, oracle_cache: Optional[Dict[str, Tuple[int, str]]] = None) -> Optional[str]:
     """Execute a verification_oracle command with self-schema short-circuit, && splitting, and caching."""
-    safe_cmd = re.sub(r"\s+--run-oracle\b", "", cmd) if "schema_validator.py" in cmd else cmd
+    safe_cmd = re.sub(r"\s+--run-oracle\b", "", cmd) if any(k in cmd for k in ("schema_validator.py", "netark-mcp", "netark_mcp_server.py")) else cmd
     if is_self_schema_oracle(safe_cmd, expected_code, md_path, project_root):
         return None
     if expected_code == 0 and (parts := split_top_level_and(safe_cmd)) and len(parts) > 1:

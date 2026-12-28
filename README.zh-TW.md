@@ -133,8 +133,11 @@ flowchart LR
   <img src="docs/assets/demo-token-compression.png" width="100%" alt="NetArk Turn-1 Token 壓縮效果對比 (-95.7%)">
 </p>
 
-### 3. 五狀態交棒模型與 Spec ↔ Code 雙向對齊
-強制規範從 `draft` ➔ `reviewing` ➔ `stub_ready` ➔ `verified` ➔ `archived` 演進，`STUB-FIRST-GATE`、`SPEC-AST-SYNC-GATE` 與 `netark_guard(action="oracle")`（`spec_drift_advisory`）確保先立規格與空殼再實作程式碼，並避免規格文件與真實 AST 符號脫鉤。
+### 3. 五狀態交棒模型、自訂 `TAXONOMY.json` 與無頭 `oracle` CLI
+強制規範從 `draft` ➔ `reviewing` ➔ `stub_ready` ➔ `verified` ➔ `archived` 演進，`STUB-FIRST-GATE`、`SPEC-AST-SYNC-GATE` 與 `netark_guard(action="oracle")`（`spec_drift_advisory` ＋ `memory_health_advisory`）確保先立規格再動碼、不與 AST 符號脫鉤，並防範「只生不結」與 `310/320` 雜物抽屜膨脹。
+
+- **專案自管分類表（`memory/index/TAXONOMY.json`）**：保留 `000/100/200/900/910` 系統錨點，AI Agent 可直接編輯 `300–899` 業務域（`init --update` 絕不覆蓋）。每個號段支援短名 `"label"`（4–24 字元，優先顯示於開機 `@T`）、選填 `"topics": [...]`（綁定 `context_index.topic`，寫入違規硬擋 `[AS-07 Topic-Domain Mismatch]`、既有錯位由 `oracle` 點名）與 `"track_default": "official" | "wiki" | "both"`（跨軌觸發非阻斷 `[TaxonomyTrackCheck]`）。
+- **無頭 CI 驗收**：於零 `.py` 專案或 GitHub Actions 直接執行 `netark-mcp oracle --cwd . --changed-only --json`，完成 Schema、DAG、重複 `node_id` 與記憶健康診斷。
 
 <p align="center">
   <img src="docs/assets/demo-dashboard-preview.png" width="100%" alt="NetArk 因果拓撲與治理狀態儀表板預覽">
@@ -155,7 +158,7 @@ netark-mcp dashboard --cwd . --port 8765
 | 工具名稱 | 用途說明 | 關鍵參數 |
 | :--- | :--- | :--- |
 | **`netark_query`** | O(1) 查詢代號／節點摘要與 1-hop AST／DAG 鄰居 | `query`、`project_id` *（選填）* |
-| **`netark_record`** | 寫入受管記憶文件（支援 `preflight` 預檢試算與原子 `write`） | `intent`、`title`、`body`、`mode`（`preflight` \| `write`）、`affected_paths`、`parent_blueprint` |
+| **`netark_record`** | 寫入受管記憶文件（支援 `preflight` 預檢試算與原子 `write`） | `intent`、`title`、`body`、`mode`（`preflight` \| `write`）、`domain_code` *（自訂 `@T` 專案必填）*、`topic`、`affected_paths`、`parent_blueprint` |
 | **`netark_guard`** | 檢查防護狀態、執行全庫無環 Oracle 驗收、交接審計或輸出 Hook 契約 | `action`（`status` \| `oracle` \| `handover` \| `setup`） |
 
 ---

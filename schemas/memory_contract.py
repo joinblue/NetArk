@@ -50,7 +50,7 @@ MCP_TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "topic": {"type": "string", "description": "ASCII only [A-Za-z0-9_-] (facet_tags seg 2)"},
                 "keywords": {"type": "array", "items": {"type": "string"}, "description": "1-24 CJK/ASCII terms (<=64 chars each)"},
                 "facet_tags": {"type": "array", "items": {"type": "string"}, "description": "1-6 4-seg ASCII tags 'Proj:Topic:Type:Track'"},
-                "domain_code": {}, "slug": {}, "parent_blueprint": {}, "shard_modules": {},
+                "domain_code": {"type": "string", "description": "3-digit TAXONOMY.json code (required when custom @T exists)"}, "slug": {}, "parent_blueprint": {}, "shard_modules": {},
                 "stub_paths": {}, "scope_profile": {}, "supersedes": {}, "relates_to": {}, "affected_paths": {},
             },
             "required": [],
@@ -258,24 +258,17 @@ def resolve_record_contract_fields(
 
 def _validate_context_index_fallback(ci: Any, label: str, errs: List[str]) -> None:
     if not isinstance(ci, dict):
-        errs.append(f"[{label}] context_index: must be an object")
-        return
-    if not isinstance(ci.get("domain_code"), str) or not _DOM_CODE_RE.fullmatch(ci["domain_code"]):
-        errs.append(f"[{label}] context_index.domain_code: must be a 3-digit string")
-    if not isinstance(ci.get("node_key"), str) or not _NODE_KEY_RE.fullmatch(ci["node_key"]):
-        errs.append(f"[{label}] context_index.node_key: invalid format '{ci.get('node_key')}'")
+        errs.append(f"[{label}] context_index: must be an object"); return
+    if not isinstance(ci.get("domain_code"), str) or not _DOM_CODE_RE.fullmatch(ci["domain_code"]): errs.append(f"[{label}] context_index.domain_code: must be a 3-digit string")
+    if not isinstance(ci.get("node_key"), str) or not _NODE_KEY_RE.fullmatch(ci["node_key"]): errs.append(f"[{label}] context_index.node_key: invalid format '{ci.get('node_key')}'")
     facets = ci.get("facet_tags")
-    if not isinstance(facets, list) or not facets or any(not isinstance(t, str) or not FACET_TAG_RE.fullmatch(t) for t in facets):
-        errs.append(f"[{label}] context_index.facet_tags: must be a non-empty list of 4-segment ASCII tags")
+    if not isinstance(facets, list) or not facets or any(not isinstance(t, str) or not FACET_TAG_RE.fullmatch(t) for t in facets): errs.append(f"[{label}] context_index.facet_tags: must be a non-empty list of 4-segment ASCII tags")
     kws = ci.get("keywords")
-    if not isinstance(kws, list) or not kws or any(not isinstance(k, str) or not k.strip() for k in kws):
-        errs.append(f"[{label}] context_index.keywords: must be a non-empty list of non-empty strings")
+    if not isinstance(kws, list) or not kws or any(not isinstance(k, str) or not k.strip() for k in kws): errs.append(f"[{label}] context_index.keywords: must be a non-empty list of non-empty strings")
     summ = ci.get("summary_1line")
-    if not isinstance(summ, str) or not (10 <= len(summ) <= 160):
-        errs.append(f"[{label}] context_index.summary_1line: must be a string of length 10..160")
+    if not isinstance(summ, str) or not (10 <= len(summ) <= 160): errs.append(f"[{label}] context_index.summary_1line: must be a string of length 10..160")
     topic = ci.get("topic")
-    if topic is not None and (not isinstance(topic, str) or not TOPIC_TAG_RE.fullmatch(topic)):
-        errs.append(f"[{label}] context_index.topic: must match ASCII [A-Za-z0-9_-]+ (got '{topic}')")
+    if topic is not None and (not isinstance(topic, str) or not TOPIC_TAG_RE.fullmatch(topic)): errs.append(f"[{label}] context_index.topic: must match ASCII [A-Za-z0-9_-]+ (got '{topic}')")
 
 
 def validate_frontmatter_contract_fallback(data: Dict[str, Any], label: str) -> List[str]:
@@ -335,3 +328,127 @@ def search_reverse_lookup_matches(rev: Dict[str, Any], query: str) -> List[Dict[
     scored = [(sc, str(entry.get("path") or entry.get("code") or ""), entry) for entry, keys in grouped.values() if (sc := _score_lookup_entry(entry, keys, ql, terms)) > 0]
     scored.sort(key=lambda item: (-item[0], item[1]))
     return [item[2] for item in scored]
+
+
+DEFAULT_TAXONOMY_DEFAULTS: Dict[str, Tuple[str, str]] = {
+    "000": ("Core Constitution & Soul", "核心憲法與靈魂"), "100": ("System Architecture & Security Guardrails", "系統架構與安全護欄"),
+    "200": ("Architecture Decisions & Epistemic Governance", "架構決策與認識論治理"), "300": ("Core Domain Logic & Active Ledger", "核心領域邏輯與活躍台帳"),
+    "310": ("Library Wiki & Knowledge Graph Notes", "知識庫 Wiki 與圖譜筆記"), "320": ("Domain Workflows & SOPs", "領域工作流程與標準作業程序"),
+    "330": ("Domain Glossaries & Ontologies", "領域詞彙表與本體庫"), "340": ("Code Quality & Anti-Pattern Registry", "代碼品質與反模式標籤庫"),
+    "400": ("Data Schemas & Storage Protocols", "資料綱要與儲存協定"), "500": ("Agentic Harness & Prompt Contracts", "代理控制軛與提示詞契約"),
+    "510": ("Model Pool & Routing Strategy", "模型池與路由策略"), "600": ("Verification Oracles & Testing", "驗證神諭與測試基準"),
+    "700": ("Operations, Telemetry & Runtime", "維運、遙測與執行期治理"), "800": ("External Integrations & Tooling", "外部整合與工具鏈"),
+    "900": ("Episodic Handover & Historical Archives", "情節交接與歷史封存"), "910": ("Episodic Handover & Session State", "情節交接與會話狀態"),
+}
+
+
+_TAX_SANITIZE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f`|]+|\s+")
+
+
+def _classify_taxonomy_entry(code: str, meta: Dict[str, Any]) -> Tuple[str, bool, List[str]]:
+    lbl = _TAX_SANITIZE_RE.sub(" ", meta["label"]).strip() if isinstance(meta.get("label"), str) else ""
+    ttl = _TAX_SANITIZE_RE.sub(" ", meta["title"]).strip() if isinstance(meta.get("title"), str) else ""
+    raw_topics = meta.get("topics")
+    topics = [t.strip() for t in raw_topics if isinstance(t, str) and t.strip()] if isinstance(raw_topics, list) else []
+    if code not in DEFAULT_TAXONOMY_DEFAULTS: return (lbl or ttl or code), True, topics
+    def_lbl, def_zh = DEFAULT_TAXONOMY_DEFAULTS[code]
+    lbl_changed, ttl_changed = bool(lbl and lbl != def_lbl), bool(ttl and ttl not in (f"{def_lbl} ({def_zh})", def_lbl))
+    is_cust = ((300 <= int(code) <= 899) and (lbl_changed or ttl_changed)) or bool(topics)
+    return (ttl if (ttl_changed and not lbl_changed) else (lbl or ttl or code)), is_cust, topics
+
+
+def _format_compact_t_line(custom_domains: Dict[str, str], max_chars: int = 520) -> str:
+    if not custom_domains: return ""
+    prefix, n, codes = "@T (Taxonomy): ", len(custom_domains), list(custom_domains.keys())
+    cap = 24 if n <= 8 else (14 if n <= 16 else 10)
+    items = [f"{c}={(_TAX_SANITIZE_RE.sub(' ', str(lbl)).strip() or c)[:cap].rstrip()}" for c, lbl in custom_domains.items()]
+    if len(full := prefix + " | ".join(items)) <= max_chars: return full
+    for k in range(n - 1, 0, -1):
+        if len(cand := f"{prefix}{' | '.join(items[:k])} | ... (+{n - k}: {', '.join(codes[k:])})") <= max_chars: return cand
+    kept: List[str] = []
+    for idx, item in enumerate(items):
+        rem = n - idx - 1
+        if len(prefix + " | ".join([*kept, item]) + (f" | ... (+{rem})" if rem > 0 else "")) > max_chars: break
+        kept.append(item)
+    if not kept:
+        sfx = f" | ... (+{n - 1})" if n > 1 else ""
+        return f"{prefix}{items[0][: max(10, max_chars - len(prefix) - len(sfx))]}{sfx}"[:max_chars]
+    rem = n - len(kept)
+    return f"{prefix}{' | '.join(kept)} | ... (+{rem})" if rem > 0 else f"{prefix}{' | '.join(kept)}"
+
+
+def inspect_project_taxonomy(root: Path) -> Dict[str, Any]:
+    """Inspect memory/index/TAXONOMY.json against NetArk defaults; safely degrade on missing/malformed files."""
+    empty: Dict[str, Any] = {"exists": False, "is_custom": False, "domains": {}, "custom_domains": {}, "domain_tracks": {}, "topic_to_domains": {}, "compact_t_line": ""}
+    tax_path = Path(root) / "memory" / "index" / "TAXONOMY.json"
+    if not tax_path.is_file(): return empty
+    try: data = json.loads(tax_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return empty
+    raw_domains = data.get("domains") if isinstance(data, dict) else None
+    if not isinstance(raw_domains, dict) or not raw_domains: return empty
+    domains, custom_domains, domain_tracks, topic_map = {}, {}, {}, {}
+    def _ingest(code: Any, meta: Any, prefer_override: bool) -> None:
+        if not isinstance(code, str) or not _DOM_CODE_RE.fullmatch(code) or not isinstance(meta, dict): return
+        disp, is_cust, topics = _classify_taxonomy_entry(code, meta)
+        if code not in domains or is_cust or (prefer_override and code not in custom_domains): domains[code] = disp
+        if isinstance(raw_tr := meta.get("track_default"), str) and (tr := raw_tr.strip().lower()) in ("official", "wiki", "both") and (code not in domain_tracks or is_cust or (prefer_override and code not in custom_domains)):
+            domain_tracks[code] = tr
+        if is_cust: custom_domains[code] = disp
+        for t in topics:
+            k = t.lower()
+            if code not in topic_map.setdefault(k, []): topic_map[k].append(code)
+    sorted_raw = sorted(raw_domains.items(), key=lambda kv: str(kv[0]))
+    for code, meta in sorted_raw:
+        if isinstance(meta, dict) and isinstance(meta.get("subdomains"), dict):
+            for sub_code, sub_meta in sorted(meta["subdomains"].items(), key=lambda kv: str(kv[0])): _ingest(sub_code, sub_meta, False)
+    for code, meta in sorted_raw: _ingest(code, meta, True)
+    if not domains: return empty
+    sorted_doms, sorted_cust, sorted_tracks = dict(sorted(domains.items())), dict(sorted(custom_domains.items())), dict(sorted(domain_tracks.items()))
+    sorted_topics = {k: sorted(v) for k, v in sorted(topic_map.items())}
+    is_custom = bool(sorted_cust)
+    return {"exists": True, "is_custom": is_custom, "domains": sorted_doms, "custom_domains": sorted_cust, "domain_tracks": sorted_tracks, "topic_to_domains": sorted_topics, "compact_t_line": _format_compact_t_line(sorted_cust) if is_custom else ""}
+
+
+def match_topic_domains(topic_to_domains: Dict[str, List[str]], topic: str) -> List[str]:
+    """Case- and separator-insensitive lookup of declared domain_code(s) for a topic."""
+    t = str(topic or "").strip().lower()
+    if not t or not topic_to_domains: return []
+    if t in topic_to_domains: return list(topic_to_domains[t])
+    norm = re.sub(r"[^A-Za-z0-9]+", "", t)
+    if not norm: return []
+    return sorted({c for k, cs in topic_to_domains.items() if (kn := re.sub(r"[^A-Za-z0-9]+", "", k)) and kn == norm for c in cs})
+
+
+def collect_memory_health_advisory(root: Path, validated_nodes: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute non-blocking repo-wide memory health diagnostics (backlog, 310/320 drawer dump, topic mismatch)."""
+    tax = inspect_project_taxonomy(root)
+    off_open = off_closed = active_total = drawer_cnt = 0
+    used_domains, mismatches = set(), []
+    for nid, fm in (validated_nodes.items() if isinstance(validated_nodes, dict) else ()):
+        if not isinstance(fm, dict): continue
+        art, st = str(fm.get("artifact_type") or "").strip().lower(), str(fm.get("status") or "").strip().lower()
+        if art in {"blueprint", "spec", "audit"}:
+            if st in {"verified", "archived", "deprecated"}: off_closed += 1
+            else: off_open += 1
+        if st in {"archived", "deprecated"}: continue
+        active_total += 1
+        ci = fm.get("context_index") if isinstance(fm.get("context_index"), dict) else {}
+        dom, sub = str(ci.get("domain_code") or "").strip(), str(ci.get("subdomain") or "").strip()
+        ft0 = str(ci["facet_tags"][0]).split(":") if isinstance(ci.get("facet_tags"), list) and ci["facet_tags"] else []
+        topic = str(ci.get("topic") or "").strip() or (ft0[1].strip() if len(ft0) == 4 else "")
+        if dom: used_domains.add(dom)
+        if sub: used_domains.add(sub)
+        if dom in {"310", "320"} or sub in {"310", "320"}: drawer_cnt += 1
+        if topic and (exp := match_topic_domains(tax["topic_to_domains"], topic)) and dom not in exp and (not sub or sub not in exp):
+            mismatches.append(f"{ci.get('node_key') or nid} (topic={topic}, domain={dom}, expected={','.join(exp)})")
+    mismatches.sort()
+    off_total = off_open + off_closed
+    empty_custom = sorted(c for c in tax["custom_domains"] if c not in {"310", "320"} and c not in used_domains)
+    warnings: List[str] = []
+    if off_total >= 5 and (off_closed == 0 or (off_open / off_total) >= 0.80):
+        warnings.append(f"[MemoryHealth:OpenBacklog] {off_open}/{off_total} official blueprint/spec/audit nodes remain open ({off_closed} closed); promote finished nodes to 'verified' after Challenger review or archive obsolete drafts.")
+    if tax["is_custom"] and active_total >= 10 and (drawer_cnt / active_total) >= 0.40 and len(empty_custom) >= 2:
+        warnings.append(f"[MemoryHealth:DrawerDump] {drawer_cnt}/{active_total} active nodes ({drawer_cnt * 100 // active_total}%) sit in 310/320 while {len(empty_custom)} custom domains are empty ({', '.join(empty_custom)}); pass explicit 'domain_code' from @T / TAXONOMY.json.")
+    if mismatches:
+        warnings.append(f"[MemoryHealth:TopicDomainMismatch] {len(mismatches)} active node(s) violate TAXONOMY.json topic bindings: {'; '.join(mismatches[:5])}.")
+    return {"is_custom_taxonomy": tax["is_custom"], "official_total": off_total, "official_open": off_open, "official_closed": off_closed, "active_total": active_total, "drawer_310_320": drawer_cnt, "empty_custom_domains": empty_custom, "topic_domain_mismatches": mismatches, "warnings": warnings}

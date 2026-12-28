@@ -251,6 +251,40 @@ class TestMCPToolsAndAnnotations(unittest.TestCase):
             finally:
                 schema_validator.jsonschema = orig_js
 
+    def test_v328_headless_oracle_custom_taxonomy_and_track_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "quant-demo"
+            root.mkdir()
+            self.assertEqual(run_closed_mcp_init(str(root), target="agy", lang="zh-TW")["status"], "ok")
+            tax_p = root / "memory" / "index" / "TAXONOMY.json"
+            tax = json.loads(tax_p.read_text(encoding="utf-8"))
+            self.assertIn("_usage", tax)
+            tax["domains"]["510"] = {"title": "Quant Research", "label": "Quant", "track_default": "both", "topics": ["QuantBacktest"]}
+            tax["domains"]["710"] = {"title": "Infra Ops", "label": "InfraOps", "track_default": "wiki"}
+            tax_p.write_text(json.dumps(tax, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+            # Missing domain_code blocked on custom taxonomy
+            miss = handle_mcp_tool_call("netark_record", {"intent": "note", "title": "No Dom", "topic": "QuantBacktest", "body": "- [FACT] x\n", "mode": "preflight"}, str(root))
+            self.assertFalse(miss["ok"])
+            self.assertTrue(any("AS-07 Taxonomy Required" in e for e in miss.get("errors", [])), miss)
+
+            # Topic-domain mismatch blocked even with explicit domain_code
+            bad_dom = handle_mcp_tool_call("netark_record", {"intent": "note", "title": "Wrong Dom", "domain_code": "710", "topic": "QuantBacktest", "body": "- [FACT] x\n", "mode": "preflight"}, str(root))
+            self.assertFalse(bad_dom["ok"])
+            self.assertTrue(any("AS-07 Topic-Domain Mismatch" in e for e in bad_dom.get("errors", [])), bad_dom)
+
+            # track_default mismatch emits non-blocking [TaxonomyTrackCheck] warning
+            trk = handle_mcp_tool_call("netark_record", {"intent": "note", "title": "Track Check", "domain_code": "500", "topic": "CoreOps", "body": "- [FACT] x\n", "mode": "preflight"}, str(root))
+            self.assertTrue(trk["ok"], trk)
+            self.assertTrue(any("[TaxonomyTrackCheck]" in w for w in trk.get("warnings", [])), trk)
+
+            # Explicit matching domain succeeds and headless CLI oracle passes with memory_health_advisory
+            ok_wr = handle_mcp_tool_call("netark_record", {"intent": "note", "title": "Factor Study", "domain_code": "510", "topic": "QuantBacktest", "body": "- [FACT] Factor study.\n", "mode": "write"}, str(root))
+            self.assertTrue(ok_wr["ok"] and ok_wr["target_path"].startswith("memory/wiki/510_01_"), ok_wr)
+            proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "netark_mcp_server.py"), "oracle", "--cwd", str(root), "--json"], text=True, capture_output=True, check=True)
+            ores = json.loads(proc.stdout)
+            self.assertTrue(ores["ok"] and isinstance(ores.get("memory_health_advisory"), dict), ores)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,14 +16,13 @@ from schemas.codebook_compiler import render_context_map, render_private_context
 from schemas.doc_initializer import allocate_next_node_id, collect_existing_node_ids_and_keys, collect_existing_topics, default_lifecycle_status, normalize_scope_profile, render_core_memory_template  # noqa: E402
 from schemas.guard_slots_and_audit import _resolve_audit_path, verify_enterprise_license  # noqa: E402
 from schemas.mcp_record_builder import (  # noqa: E402,F401
-    INTENT_ROUTES, _build_record_frontmatter, _dump_yaml_frontmatter, _emit_yaml_lines,
-    _load_existing_frontmatter, _merge_existing_record_args, _prepare_record_body,
-    _resolve_record_target, _validate_path_list, _validate_record_inputs, collect_spec_negative_warnings,
+    INTENT_ROUTES, _build_record_frontmatter, _check_record_taxonomy_policy, _dump_yaml_frontmatter, _emit_yaml_lines, _load_existing_frontmatter,
+    _merge_existing_record_args, _prepare_record_body, _resolve_record_target, _validate_path_list, _validate_record_inputs, collect_spec_negative_warnings,
 )
-from schemas.memory_contract import MCP_TOOLS_SCHEMA, resolve_record_contract_fields  # noqa: E402,F401
+from schemas.memory_contract import MCP_TOOLS_SCHEMA, inspect_project_taxonomy, resolve_record_contract_fields  # noqa: E402,F401
 from schemas.preflight_cache import consume_preflight_token, mint_preflight_token, prepare_record_args_with_token  # noqa: E402
-from schemas.topology_graph import check_topology_graph, collect_oracle_spec_drift_advisory, load_all_memory_nodes, parse_markdown_frontmatter, query_codebook_entry  # noqa: E402
-from scripts.auto_update_map import build_public_and_private_indices, verify_no_plaintext_secrets_before_index_write  # noqa: E402
+from schemas.topology_graph import collect_oracle_spec_drift_advisory, parse_markdown_frontmatter, query_codebook_entry  # noqa: E402
+from scripts.auto_update_map import build_public_and_private_indices, verify_no_plaintext_secrets_before_index_write, write_compiled_indices_idempotent  # noqa: E402
 from scripts.netark_init import CORE_MEMORY_MAP, DEFAULT_ENTERPRISE_POLICY  # noqa: E402
 from scripts.sync_doc_metadata import apply_supersedes_transitions, load_all_node_paths, sync_auto_ledger  # noqa: E402
 
@@ -50,21 +49,12 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 
 def compile_and_write_indices(root: Path) -> Dict[str, Any]:
-    """Compile CONTEXT_INDEX.json, optional private index, and CONTEXT_MAP.md in-process."""
+    """Compile CONTEXT_INDEX.json, optional private index, and CONTEXT_MAP.md in-process (idempotent SSOT)."""
     sync_auto_ledger(root)
     index, private_index = build_public_and_private_indices(root)
     verify_no_plaintext_secrets_before_index_write(root, index)
-    has_priv = private_index.get("total_nodes", 0) > 0
-    pub_map, priv_map_text = render_context_map(root, index), (render_private_context_map(root, private_index) if has_priv else "")
-    _atomic_write_text(root / "memory" / "index" / "CONTEXT_INDEX.json", json.dumps(index, ensure_ascii=False, indent=2) + "\n")
-    priv_idx, priv_map = root / "memory" / "index" / "PRIVATE_INDEX.json", root / "memory" / "private" / "CONTEXT_MAP.md"
-    if has_priv:
-        _atomic_write_text(priv_idx, json.dumps(private_index, ensure_ascii=False, indent=2) + "\n")
-        _atomic_write_text(priv_map, priv_map_text)
-    else:
-        for p in (priv_idx, priv_map): p.unlink(missing_ok=True)
-    _atomic_write_text(root / "memory" / "codex" / "CONTEXT_MAP.md", pub_map)
-    return {"total_nodes": index["total_nodes"], "private_nodes": private_index.get("total_nodes", 0), "map_path": "memory/codex/CONTEXT_MAP.md"}
+    res = write_compiled_indices_idempotent(root, index, private_index, render_public=render_context_map, render_private=render_private_context_map)
+    return {"total_nodes": res["total_nodes"], "private_nodes": res["private_nodes"], "map_path": res["map_path"]}
 
 
 def _snapshot_record_backups(fm: Dict[str, Any], root: Path) -> Dict[Path, bytes]:
@@ -106,16 +96,19 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
     if tok_err or eff_args is None: return {"ok": False, "mode": str(args.get("mode") or "write").strip().lower(), "errors": [tok_err or "[PreflightToken] Invalid token."], "prescriptions": ["Run mode='preflight' to mint a valid preflight_token, or pass intent/title/body directly."], "license": lic}
     args, intent = eff_args, str(eff_args.get("intent") or "").strip().lower()
     if intent not in INTENT_ROUTES: return {"ok": False, "errors": [f"Unknown intent '{intent}'."], "prescriptions": ["Use wiki|note|sop|glossary|blueprint|spec|audit|handover."], "license": lic}
-    mode, title, body = str(args.get("mode") or "write").strip().lower(), str(args.get("title") or ""), str(args.get("body") or "")
-    target_path_arg = str(args.get("target_path") or "")
-    rel_path, dom, art_type, node_slug = _resolve_record_target(intent, title, str(args.get("slug") or ""), str(args.get("domain_code") or ""), root, target_path=target_path_arg)
+    mode, title, body, target_path_arg = str(args.get("mode") or "write").strip().lower(), str(args.get("title") or ""), str(args.get("body") or ""), str(args.get("target_path") or "")
+    raw_dom_arg = args.get("domain_code")
+    raw_dom = "" if raw_dom_arg is None else (raw_dom_arg.strip() if isinstance(raw_dom_arg, str) else (str(raw_dom_arg).strip() or "<invalid>"))
+    dom_type_err = None if (raw_dom_arg is None or isinstance(raw_dom_arg, str)) else f"[AS-07 Taxonomy] Invalid domain_code type ({type(raw_dom_arg).__name__}); expected 3-digit string."
+    rel_path, dom, art_type, node_slug = _resolve_record_target(intent, title, str(args.get("slug") or ""), raw_dom, root, target_path=target_path_arg)
     existed, existing_fm = _load_existing_frontmatter(root, rel_path)
-    existing_topics = collect_existing_topics(root)
+    existing_topics, tax_info = collect_existing_topics(root), inspect_project_taxonomy(root)
     norm_scope, scope_err = normalize_scope_profile(args.get("scope_profile"))
     eff_dom, eff_art, eff_aff, eff_stub, eff_pb, eff_shards, eff_sups, eff_scope = _merge_existing_record_args(args, dom, art_type, norm_scope, existing_fm)
     unv_cnt = len(sv.EPISTEMIC_TAGS["unverified_count"].findall(body))
     eff_status, exp_status, resolved_topic, has_exp_topic, resolved_kws, resolved_facets, c_errs, c_prescs = resolve_record_contract_fields(args, eff_art, node_slug, root, existing_topics, existing_fm, existed, unv_cnt, default_lifecycle_status(eff_art, unv_cnt)[0])
-    counts, prose_lc, budget, errors, prescriptions = _validate_record_inputs(intent, mode, title, body, rel_path, eff_dom, eff_art, eff_aff, root, eff_stub, scope_err, eff_sups, eff_shards, eff_pb, eff_scope, target_path=target_path_arg, eff_status=eff_status, contract_errors=c_errs, contract_prescriptions=c_prescs)
+    t_errs, t_prescs, t_warns = _check_record_taxonomy_policy(tax_info, intent, target_path_arg, raw_dom, dom_type_err, eff_dom, eff_art, resolved_topic, has_exp_topic, existing_fm, eff_status)
+    counts, prose_lc, budget, errors, prescriptions = _validate_record_inputs(intent, mode, title, body, rel_path, eff_dom, eff_art, eff_aff, root, eff_stub, scope_err, eff_sups, eff_shards, eff_pb, eff_scope, target_path=target_path_arg, eff_status=eff_status, contract_errors=[*c_errs, *t_errs], contract_prescriptions=[*c_prescs, *t_prescs])
     body_clean, existing_nid = _prepare_record_body(title, body), (str(existing_fm.get("node_id") or "") if isinstance(existing_fm, dict) else "")
     is_ho = rel_path.startswith("memory/episodic/HANDOVER") and rel_path.endswith(".md")
     if not errors and is_ho:
@@ -126,9 +119,9 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
         if total_lines > 65:
             errors.append(f"[ProseBudget / HANDOVER] Total rendered file ({total_lines} lines = {hdr_lines} frontmatter + {len(body_clean.splitlines())} body) exceeds 65-line limit (max body lines: {budget}).")
             prescriptions.append("Trim handover body so frontmatter + body stays <= 65 total lines.")
-    warnings = collect_spec_negative_warnings(intent, body)
+    warnings = [*collect_spec_negative_warnings(intent, body), *t_warns]
     if mode == "preflight" or errors:
-        pre: Dict[str, Any] = {"ok": len(errors) == 0, "mode": mode, "target_path": rel_path, "status": eff_status, "epistemic_profile": counts, "prose_lines": prose_lc, "budget": budget, "existing_topics": existing_topics, "topic": resolved_topic, "keywords": resolved_kws, "facet_tags": resolved_facets, "errors": errors, "prescriptions": prescriptions, "license": lic}
+        pre: Dict[str, Any] = {"ok": len(errors) == 0, "mode": mode, "target_path": rel_path, "status": eff_status, "epistemic_profile": counts, "prose_lines": prose_lc, "budget": budget, "existing_topics": existing_topics, "available_taxonomy": tax_info["domains"], "topic": resolved_topic, "keywords": resolved_kws, "facet_tags": resolved_facets, "errors": errors, "prescriptions": prescriptions, "license": lic}
         if norm_scope is not None: pre["scope_profile"] = norm_scope
         if warnings: pre["warnings"] = warnings
         if mode == "preflight" and not errors: pre["preflight_token"] = mint_preflight_token(args, root)
@@ -142,16 +135,8 @@ def _handle_netark_record(args: Dict[str, Any], root: Path, lic: Dict[str, Any])
 
 
 def _guard_oracle_check(root: Path, lic: Dict[str, Any]) -> Dict[str, Any]:
-    hdr_sch, nod_sch = _load_embedded_schemas()
-    md_files = sorted(p for p in (root / "memory").rglob("*.md") if p.name != "CONTEXT_MAP.md") if (root / "memory").exists() else []
-    all_nodes, passed_cnt, failed, validated = load_all_memory_nodes(root), 0, [], {}
-    for md_file in md_files:
-        rel = str(md_file.relative_to(root)).replace("\\", "/")
-        fm, errs = sv.validate_document(md_file, root, hdr_sch, nod_sch, run_oracle=False, all_nodes=all_nodes)
-        if fm and "node_id" in fm: validated[fm["node_id"]] = fm
-        failed.append({"path": rel, "errors": errs}) if errs else (passed_cnt := passed_cnt + 1)
-    topo_errs = check_topology_graph(validated) if validated else []
-    return {"ok": len(failed) == 0 and len(topo_errs) == 0, "action": "oracle", "passed": passed_cnt, "failed": failed, "topology_errors": topo_errs, "spec_drift_advisory": collect_oracle_spec_drift_advisory(root), "license": lic}
+    res = sv.run_oracle_validation(root, run_oracle=False)
+    return {"ok": res["ok"], "action": "oracle", "passed": res["passed"], "failed": res["failed"], "topology_errors": res["topology_errors"], "spec_drift_advisory": collect_oracle_spec_drift_advisory(root), "memory_health_advisory": res.get("memory_health_advisory", {}), "license": lic}
 
 
 def _guard_handover_summary(root: Path, lic: Dict[str, Any]) -> Dict[str, Any]:

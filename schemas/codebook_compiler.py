@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Set, Tuple
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from schemas.code_hygiene_ast import get_brain_rel_dir  # noqa: E402
+from schemas.memory_contract import inspect_project_taxonomy  # noqa: E402
 
 
 def _select_codebook_scripts(tier: str, ordered_scripts: List[str], governed_set: set[str], priority_order: List[str]) -> Tuple[List[str], List[str]]:
@@ -323,10 +324,12 @@ def compile_codebook_map(  # noqa: god-function
         "  [HYG-DEBUG] On bug/unexpected return, NEVER patch locally with nested if/try; trace backward [Return Point -> Call Chain -> Entry Input] and add Fail-Fast validation at entry.",
         "  [DELEGATE] Mandatory IF-THEN Routing: (1) Multi-file search or messy/large doc digestion (>=2 files or >600 lines, e.g. in scratch/) -> MUST call invoke_subagent(TypeName='research', ...) instead of manual sliced read; (2) Code implementation/refactoring (>50 lines or multi-file) -> MUST delegate via invoke_subagent(TypeName='self', ...) with [R]/[I]/[B]/[C] & >=60 chars (SPEC-RIBC-GATE); (3) NEVER use run_command(cat << EOF) or /tmp to bypass write_file/edit_file AST gates.",
     ]
+    tax_info = inspect_project_taxonomy(project_root)
     compact_text = "\n".join([
         f"## 🧭 [{project_root.name} Turn-1 Frozen Codebook Map] (Nodes: {total_nodes} | Scripts: {len(selected_scripts)} | Tier: {tier})",
         f"@D (Dirs): {' '.join(d_line_tokens)}",
-        "@R (Write Route): 業務專案程式碼->J(projects/<project_id>/{src,scripts,tests,configs}/) | 開架知識庫(領域百科wiki/操作指南sop/詞彙表glossary/討論與備忘錄note)->W(memory/wiki/)[310-499,免雙審自動補標頭] | 抓蟲/修復藍帖->A(memory/audits/)[type:audit] | 已拍板新規格->P(memory/specs/)[type:spec] | 活躍工單->M:LEDGER.md | 臨時草稿->scratch/ (未定案嚴禁建spec；修Bug嚴禁塗改舊藍圖) | 生命週期: draft -> reviewing -> stub_ready -> verified -> archived(已收斂封存，保留 depends_on 脈絡但過濾 @M 視野) / deprecated(路線廢棄)",
+        "@R (Write Route): 業務專案程式碼->J(projects/<project_id>/{src,scripts,tests,configs}/) | 開架知識庫(領域百科wiki/操作指南sop/詞彙表glossary/討論與備忘錄note)->W(memory/wiki/)[依 @T / TAXONOMY.json 號段,預設310/320,免雙審自動補標頭] | 抓蟲/修復藍帖->A(memory/audits/)[type:audit] | 已拍板新規格->P(memory/specs/)[type:spec] | 活躍工單->M:LEDGER.md | 臨時草稿->scratch/ (未定案嚴禁建spec；修Bug嚴禁塗改舊藍圖) | 生命週期: draft -> reviewing -> stub_ready -> verified -> archived(已收斂封存，保留 depends_on 脈絡但過濾 @M 視野) / deprecated(路線廢棄)",
+        *([tax_info["compact_t_line"]] if tax_info["is_custom"] and tax_info["compact_t_line"] else []),
         "@M (Nodes):", *(m_rows if m_rows else ["  (none)"]), "@C (Scripts):", *(c_rows if c_rows else ["  (none)"]),
         "@G (Topology Graph — DAG / Governance Synapses / Code AST Imports):", *g_lines,
         '💡 [Lookup Rule]: `<` 表示 depends_on，`=>` 表示記憶管轄腳本，`->` 表示程式碼 AST 引用；地圖含縮寫簡稱與折疊節點且不含章節／函式行號，凡需定位未知／折疊路徑、章節或函式行號（嚴禁猜檔名或整讀 >200 行檔案），或查詢 status:reviewing | status:draft | 310:draft | <Topic>，請先呼叫 netark_query(query=...) 再做局部行號讀取；寫改記憶檔呼叫 netark_record(intent, title, body, mode=\'preflight\'|\'write\', target_path?)；盤點交接軌／驗收／狀態呼叫 netark_guard(action=\'handover\'|\'oracle\'|\'status\'|\'setup\')，嚴禁整讀 CONTEXT_MAP.md (\'## 2.\' 之後)（CLI 備援：`python3 scripts/auto_update_map.py --query "200"`）。',
@@ -342,6 +345,34 @@ def _append_registry_section(lines: List[str], heading: str, items: List[Dict[st
     lines.extend([f"### {heading} ({len(items)} 節點)", "", tbl_hdr])
     lines.extend(f"| `{it['node_id']}` | `{it['node_key']}` | `{it.get('artifact_track', 'official')}` | `{it['artifact_type']}` | `{it['status']}` | {it['summary_1line']} | [`{it['path']}`](../../{it['path']}) |" for it in items)
     lines.append("")
+
+
+def _render_directory_summary(project_root: Path, brain_rel: str, intel_map: Dict[str, Any]) -> List[str]:
+    is_netark_host = (project_root / "schemas" / "schema_validator.py").exists() and (project_root / "scripts" / "netark_guard_daemon.py").exists()
+    out = [
+        "", "## 4. 專案治理目錄結構摘要", "",
+        f"- `{brain_rel}/` — 專案內嵌可攜式 NetArk Agentic Harness 大腦（含模型路由、安全護欄、漸進式揭露與 5 角色子代理）",
+    ]
+    if is_netark_host:
+        out.append("- `schemas/` — 記憶節點標頭 (`artifact_header.schema.json`)、Context 拓撲節點 (`context_node.schema.json`)、Tier 0 AST 護欄 (`netark_guard_core.py`) 與防諂媚驗證器 (`schema_validator.py`)")
+    out.extend([
+        "- `memory/codex/` — 核心架構規範 (`000_SOUL.md`, `100_ARCH_RULES.md`, `200_DECISIONS.md`) 與自動編譯總目錄 (`CONTEXT_MAP.md`)",
+        "- `memory/LEDGER.md` — 專案唯一活躍工單台帳 (`<= 80` 行)",
+        "- `memory/episodic/HANDOVER.md` — 微對話無縫交接快照 (`<= 65` 行)",
+        "- `memory/index/CONTEXT_INDEX.json` — 機器可讀之漸進式揭露與 `@D/@C/@G` 代號壓縮索引",
+    ])
+    if is_netark_host:
+        out.append("- `scripts/` — 索引編譯器 (`auto_update_map.py`)、跨宿主守護程序 (`netark_guard_daemon.py`)、母版安裝器 (`netark_init.py`) 與自動化驗收套件")
+    else:
+        top_dirs: Dict[str, int] = {}
+        for cpath in intel_map:
+            parts = Path(cpath).parts
+            dkey = f"{parts[0]}/" if len(parts) > 1 else "./"
+            if dkey != f"{brain_rel}/":
+                top_dirs[dkey] = top_dirs.get(dkey, 0) + 1
+        out.extend(f"- `{dkey}` — 專案源碼目錄（已納入 AST 索引：{cnt} 個源碼檔）" for dkey, cnt in sorted(top_dirs.items()))
+    out.append("")
+    return out
 
 
 def render_context_map(project_root: Path, index: Dict[str, Any]) -> str:
@@ -375,16 +406,7 @@ def render_context_map(project_root: Path, index: Dict[str, Any]) -> str:
             imp_by = ", ".join(f"`{p}`" for p in info.get("imported_by", [])) or "—"
             specs = ", ".join(f"`{g.get('node_key') or g.get('node_id')}`" for g in info.get("governing_specs", [])) or "—"
             lines.append(f"| `{cpath}` | {syms} | {regs} | {imp_by} | {specs} |")
-    lines.extend([
-        "", "## 4. 專案治理目錄結構摘要", "",
-        f"- `{brain_rel}/` — 專案內嵌可攜式 NetArk Agentic Harness 大腦（含模型路由、安全護欄、漸進式揭露與 5 角色子代理）",
-        "- `schemas/` — 記憶節點標頭 (`artifact_header.schema.json`)、Context 拓撲節點 (`context_node.schema.json`)、Tier 0 AST 護欄 (`netark_guard_core.py`) 與防諂媚驗證器 (`schema_validator.py`)",
-        "- `memory/codex/` — 核心架構規範 (`000_SOUL.md`, `100_ARCH_RULES.md`, `200_DECISIONS.md`) 與自動編譯總目錄 (`CONTEXT_MAP.md`)",
-        "- `memory/LEDGER.md` — 專案唯一活躍工單台帳 (`<= 80` 行)",
-        "- `memory/episodic/HANDOVER.md` — 微對話無縫交接快照 (`<= 65` 行)",
-        "- `memory/index/CONTEXT_INDEX.json` — 機器可讀之漸進式揭露與 `@D/@C/@G` 代號壓縮索引",
-        "- `scripts/` — 索引編譯器 (`auto_update_map.py`)、跨宿主守護程序 (`netark_guard_daemon.py`)、母版安裝器 (`netark_init.py`) 與自動化驗收套件", "",
-    ])
+    lines.extend(_render_directory_summary(project_root, brain_rel, index.get("code_intelligence_map", {})))
     return "\n".join(lines)
 
 

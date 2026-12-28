@@ -503,13 +503,13 @@ function renderPMView() {
 }
 
 function renderCodeView() {
-  const codes = state.overview.code_health.filter((c) => matchesFilter(c));
-  const codeRows = codes.map((c) => {
-    const pct = Math.min(100, Math.round((c.line_count / 600) * 100));
-    const color = COLORS[c.status] || COLORS.code;
-    return `<tr style="cursor:pointer" onclick="inspectNode('${escapeHtml(c.node_key)}', true)"><td><strong><code>${escapeHtml(c.file_path)}</code></strong></td><td style="width:180px"><div>${c.line_count} 行</div><div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${color}"></div></div></td><td><span class="badge badge-${c.status}">${escapeHtml(c.health_label)}</span></td><td>${c.symbol_count} 個</td><td>${(c.governing_specs || []).map((g) => `<span class="chip chip-jump" onclick="event.stopPropagation();inspectNode('${escapeHtml(g)}', true)">📘 ${escapeHtml(g)}</span>`).join(" ")}</td></tr>`;
+  const codeRows = state.overview.code_health.filter((c) => matchesFilter(c)).map((c) => {
+    const eff = c.effective_lines ?? c.line_count ?? 0, phys = c.physical_lines ?? eff, pct = Math.min(100, Math.round((eff / 550) * 100)), unusedCnt = c.unused_import_count ?? (Array.isArray(c.unused_imports) ? c.unused_imports.length : 0), depth = c.max_nesting_depth ?? 0;
+    const specsHtml = (c.governing_specs || []).map((g) => { const k = typeof g === "string" ? g : (g && (g.node_key || g.node_id || g.path) || ""); return k ? `<span class="chip chip-jump" data-node-key="${escapeHtml(k)}" onclick="event.stopPropagation();inspectNode(this.dataset.nodeKey, true)">📘 ${escapeHtml(k)}</span>` : ""; }).join(" ");
+    const astHtml = `${c.symbol_count} 個` + (depth > 0 ? ` <span class="badge">層深 ${depth}</span>` : "") + (unusedCnt > 0 ? ` <span class="badge badge-warning" title="${escapeHtml((c.unused_imports || []).join(", "))}">未用匯入 ${unusedCnt}</span>` : "");
+    return `<tr style="cursor:pointer" data-node-key="${escapeHtml(c.node_key)}" onclick="inspectNode(this.dataset.nodeKey, true)"><td><strong><code>${escapeHtml(c.file_path)}</code></strong></td><td style="width:190px"><div>${eff} 有效行 <span style="color:var(--text-muted);font-size:11px">(${phys} 實體)</span></div><div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${COLORS[c.status] || COLORS.code}"></div></div></td><td><span class="badge badge-${c.status}">${escapeHtml(c.health_label)}</span></td><td>${astHtml}</td><td>${specsHtml}</td></tr>`;
   }).join("");
-  document.getElementById("codeContent").innerHTML = `<div class="section-card"><h3>🛡️ 程式碼模組行數水位與防上帝腳本監控 (軟性預警 400 行 / 剛性凍結 600 行)</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>模組路徑</th><th>行數水位 (上限 600)</th><th>健康狀態</th><th>AST 符號</th><th>統御規格</th></tr></thead><tbody>${codeRows}</tbody></table></div></div>`;
+  document.getElementById("codeContent").innerHTML = `<div class="section-card"><h3>🛡️ 程式碼模組有效行數水位與 AST 體檢 (軟性預警 400 行 / 剛性凍結 550 行)</h3><div class="table-wrap"><table class="data-table"><thead><tr><th>模組路徑</th><th>有效行數水位 (上限 550)</th><th>健康狀態</th><th>AST 指標</th><th>統御規格</th></tr></thead><tbody>${codeRows}</tbody></table></div></div>`;
 }
 
 function renderFormattedMarkdownBody(md) {
@@ -617,7 +617,7 @@ async function inspectNode(nodeKey, openSheetOnMobile = true) {
   const byKey = Object.fromEntries(state.overview.nodes.map((n) => [n.node_key || n.node_id, n]));
   const labelOf = (k) => (byKey[k] && byKey[k].title_zh ? `${byKey[k].title_zh} (${k})` : k);
   const cat = getNodeVisualCat(d);
-  const upstreams = [...new Set([...(d.depends_on || []), ...(d.parent_blueprint ? [d.parent_blueprint] : []), ...(d.governing_specs || [])])];
+  const upstreams = [...new Set([...(d.depends_on || []), ...(d.parent_blueprint ? [d.parent_blueprint] : []), ...(d.governing_specs || []).map((g) => (typeof g === "string" ? g : (g && (g.node_key || g.node_id || g.path) || ""))).filter(Boolean)])];
   const downstreams = [...new Set([...(d.shard_modules || []), ...(d.backlinks || []), ...(d.outbound_links || [])])];
   const codeBindings = d.code_bindings || [];
   const MAX_VISIBLE_BINDINGS = 4;
@@ -637,8 +637,8 @@ async function inspectNode(nodeKey, openSheetOnMobile = true) {
       <p style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;font-family:monospace">${escapeHtml(d.node_key || "")} · 📂 ${escapeHtml(d.file_path || "")}</p>
       <p style="font-size:13px;line-height:1.5">${renderSmartRichText(d.summary_1line || "")}</p>
     </div>
-    <div class="inspector-section"><h4>⬆️ 依賴哪個上游 / 隸屬哪張母體藍圖 (${upstreams.length})</h4><div class="chip-list">${upstreams.length ? upstreams.map((k) => `<span class="chip chip-jump" onclick="inspectNode('${escapeHtml(k)}', true)">🔗 ${escapeHtml(labelOf(k))}</span>`).join("") : `<span style="font-size:12px;color:var(--text-muted)">無上游依賴（頂層節點）</span>`}</div></div>
-    <div class="inspector-section"><h4>⬇️ 拆出哪些子切片 / 被哪些節點引用 (${downstreams.length})</h4><div class="chip-list">${downstreams.length ? downstreams.map((k) => `<span class="chip chip-jump" onclick="inspectNode('${escapeHtml(k)}', true)">🧩 ${escapeHtml(labelOf(k))}</span>`).join("") : `<span style="font-size:12px;color:var(--text-muted)">無下游引用</span>`}</div></div>
+    <div class="inspector-section"><h4>⬆️ 依賴哪個上游 / 隸屬哪張母體藍圖 (${upstreams.length})</h4><div class="chip-list">${upstreams.length ? upstreams.map((k) => `<span class="chip chip-jump" data-node-key="${escapeHtml(k)}" onclick="inspectNode(this.dataset.nodeKey, true)">🔗 ${escapeHtml(labelOf(k))}</span>`).join("") : `<span style="font-size:12px;color:var(--text-muted)">無上游依賴（頂層節點）</span>`}</div></div>
+    <div class="inspector-section"><h4>⬇️ 拆出哪些子切片 / 被哪些節點引用 (${downstreams.length})</h4><div class="chip-list">${downstreams.length ? downstreams.map((k) => `<span class="chip chip-jump" data-node-key="${escapeHtml(k)}" onclick="inspectNode(this.dataset.nodeKey, true)">🧩 ${escapeHtml(labelOf(k))}</span>`).join("") : `<span style="font-size:12px;color:var(--text-muted)">無下游引用</span>`}</div></div>
     <div class="inspector-section"><h4>⚙️ 控制哪些程式碼與函式行號 (${codeBindings.length})</h4>${bindingsHtml}${expandBtnHtml}</div>
     <div class="inspector-section"><div class="spec-header-row"><h4>📖 完整規格筆記內容</h4><button type="button" class="btn-focus-expand" onclick="openDocFocusModal()">⛶ 展開</button></div><div class="md-body spec-content">${renderFormattedMarkdownBody(d.body_markdown || "")}</div></div>
   `;
